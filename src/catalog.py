@@ -246,7 +246,7 @@ def check_local_windows(windows, worker, profiles, config):
             tuple(config["web"]["tcp_ports"]), ("inspect",), row["boot_timeout"],
             **{key: tuple(row[key]) for key in ("vcpus", "memory_mib", "resolution", "duration")})
     require(max(max(p.vcpus) for p in new_profiles.values()) <= worker["worker_cpus"]
-            and max(max(p.memory_mib) for p in new_profiles.values()) + 2048 < worker["worker_memory_mib"],
+            and max(max(p.memory_mib) for p in new_profiles.values()) + 2048 <= worker["worker_memory_mib"],
             "The managed CAPE worker must fit the largest Windows guest.")
     profiles.update(new_profiles)
 
@@ -308,7 +308,7 @@ def check_cape(cape, profiles, linux, config=None):
                         "Choose a live local Windows profile and one CAPE worker.")
                 require(row["analysis_seconds"] + profile.boot_timeout <= maximum
                         and max(profile.vcpus) <= worker["worker_cpus"]
-                        and max(profile.memory_mib) + 2048 < worker["worker_memory_mib"],
+                        and max(profile.memory_mib) + 2048 <= worker["worker_memory_mib"],
                         "Allow space and time for the Windows VM, boot, CAPE and report generation.")
             else:
                 maximum -= profile.boot_timeout

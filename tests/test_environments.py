@@ -47,10 +47,10 @@ def windows_config():
                                   "secure_boot": True, "tpm": True, "disk_gib": 80},
                 },
                 "profiles": {
-                    "windows-server-2025": {"label": "Windows Server 2025", "image": "server-2025",
+                    "windows-server-2025-cape": {"label": "Windows Server 2025", "image": "server-2025",
                         "vcpus": [2, 4], "memory_mib": [4096, 8192], "resolution": ["1280x720"],
                         "duration": [120, 60, 300, 600], "boot_timeout": 300, "network": "web"},
-                    "windows-11": {"label": "Windows 11", "image": "client-11",
+                    "windows-11-cape": {"label": "Windows 11", "image": "client-11",
                         "vcpus": [2, 4], "memory_mib": [4096, 8192], "resolution": ["1280x720"],
                         "duration": [120, 60, 300, 600], "boot_timeout": 420, "network": "offline"},
                 },
@@ -58,20 +58,18 @@ def windows_config():
         },
         "environments": [
             {"id": "cape-windows-server", "label": "Windows Server 2025", "machine": "c4winsrv",
-             "platform": "windows", "profile": "windows-server-2025", "live": True,
+             "platform": "windows", "profile": "windows-server-2025-cape", "live": True,
              "analysis_seconds": 120,
              "run": {"duration": [120, 60, 300, 600], "package": ["auto", "generic", "exe", "dll"],
                      "arguments": ["", "--version"], "enforce_timeout": [True, False],
                      "network": ["web", "offline"]}},
             {"id": "cape-windows-11", "label": "Windows 11", "machine": "c4win11",
-             "platform": "windows", "profile": "windows-11", "live": True,
+             "platform": "windows", "profile": "windows-11-cape", "live": True,
              "analysis_seconds": 120,
              "run": {"duration": [120, 60, 300, 600], "package": ["auto", "exe"],
                      "arguments": [""], "enforce_timeout": [True], "network": ["offline"]}},
         ],
     }
-    config["profiles"] = [row for row in config["profiles"]
-                          if row["id"] not in config["cape"]["managed"]["windows"]["profiles"]]
     return config
 
 
@@ -311,14 +309,17 @@ class ManagedWindowsCatalogTests(unittest.TestCase):
     def test_managed_windows_catalog_profiles_and_environments(self):
         config = windows_config()
         profiles = catalog(config)
-        for name in ("windows-server-2025", "windows-11"):
+        for name in ("windows-server-2025-cape", "windows-11-cape"):
             self.assertIn(name, profiles)
             self.assertEqual(profiles[name].pool, "windows-cape")
-        self.assertEqual(profiles["windows-11"].path, r"C:\Sandbox\sample.bin")
-        self.assertEqual(profiles["windows-11"].coverage,
+        self.assertEqual(profiles["windows-11-cape"].path, r"C:\Sandbox\sample.bin")
+        self.assertEqual(profiles["windows-11-cape"].coverage,
                          "Windows Security events for analyst processes, audited workspace writes and connection decisions.")
         self.assertTrue(uses_local_windows(config))
         self.assertFalse(uses_local_windows(CONFIG))
+        boundary = windows_config()
+        boundary["cape"]["managed"]["worker_memory_mib"] = 10240
+        self.assertEqual(catalog(boundary)["windows-11-cape"].pool, "windows-cape")
 
     def test_managed_windows_rejects_invalid_images_licenses_and_profiles(self):
         def set_image(field, value, image="server-2025"):
@@ -331,14 +332,14 @@ class ManagedWindowsCatalogTests(unittest.TestCase):
                 config["cape"]["managed"]["windows"]["license"][field] = value
             return change
 
-        def set_profile(field, value, profile="windows-11"):
+        def set_profile(field, value, profile="windows-11-cape"):
             def change(config):
                 config["cape"]["managed"]["windows"]["profiles"][profile][field] = value
             return change
 
         def duplicate_profile(config):
             config["cape"]["managed"]["windows"]["profiles"]["ubuntu-24.04"] = deepcopy(
-                config["cape"]["managed"]["windows"]["profiles"]["windows-11"])
+                config["cape"]["managed"]["windows"]["profiles"]["windows-11-cape"])
 
         for name, change in [
             ("bad path", set_image("path", "/tmp/a.qcow2")),
@@ -389,7 +390,7 @@ class ManagedWindowsCatalogTests(unittest.TestCase):
         for name, change in [
             ("multiple workers", set_cape("workers", 2)),
             ("too few cpus", set_managed("worker_cpus", 2)),
-            ("too little memory", set_managed("worker_memory_mib", 10240)),
+            ("too little memory", set_managed("worker_memory_mib", 10239)),
             ("live false", set_environment(0, "live", False)),
             ("linux platform on windows profile", set_environment(0, "platform", "linux")),
             ("offline profile offers web", offline_profile_offers_web),
