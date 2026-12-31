@@ -1,0 +1,11 @@
+--- a/analyzer/windows/analyzer.py
++++ b/analyzer/windows/analyzer.py
+@@ -1835,6 +1835,8 @@
+         # Store the error.
+         error_exc = traceback.format_exc()
+         error = str(e)
++        data["status"] = "exception"
++        data["description"] = error_exc
+ 
+         # Just to be paranoid.
+         if len(log.handlers):

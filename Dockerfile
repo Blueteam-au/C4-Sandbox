@@ -57,6 +57,8 @@ COPY --chmod=0644 cape_host/submit.py c4_submit.py
 COPY --chmod=0644 cape_host/managed/*.conf conf/
 COPY cape_host/managed.patch /tmp/managed.patch
 RUN git apply /tmp/managed.patch
+COPY cape_host/analyzer-debug.patch /tmp/analyzer-debug.patch
+RUN git apply /tmp/analyzer-debug.patch
 
 FROM runtime AS cape-managed
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

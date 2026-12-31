@@ -137,6 +137,33 @@ async def cape_process(stage, *arguments):
             await process.wait()
 
 
+
+def save_diagnostics(task):
+    """Temporary live-test diagnostics copied outside /work before cleanup."""
+    root = Path("/tmp/c4-diag")
+    root.mkdir(parents=True, exist_ok=True)
+    files = [WORK / name for name in ("analysis.log", "submission.log", "guest verification.log", "reporting.log")]
+    if isinstance(task, int):
+        taskdir = WORK / "storage" / "analyses" / str(task)
+        files.extend(taskdir / name for name in ("analysis.log", "files.json"))
+        logs = taskdir / "logs"
+        if logs.is_dir():
+            files.extend(logs.iterdir())
+    logdir = WORK / "log"
+    if logdir.is_dir():
+        files.extend(logdir.iterdir())
+    written = []
+    for path in files:
+        try:
+            if path.is_file() and path.stat().st_size:
+                data = path.read_bytes()[-200_000:]
+                target = root / (path.parent.name + "__" + path.name)
+                target.write_bytes(data)
+                written.append(f"{target.name} ({path.stat().st_size})")
+        except OSError:
+            pass
+    (root / "files.txt").write_text("\n".join(written) + "\n")
+
 async def analyse_managed(name, sample, entry, progress, live):
     platform = entry["platform"]
     swtpm = None
@@ -190,4 +217,5 @@ async def analyse_managed(name, sample, entry, progress, live):
                 cape_windows.stop_swtpm(swtpm)
     finally:
         if platform == "windows":
+            save_diagnostics(locals().get("task"))
             cape_windows.cleanup_work()
