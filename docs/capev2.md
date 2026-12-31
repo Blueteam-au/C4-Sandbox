@@ -31,7 +31,7 @@ When the catalog includes a `cape.managed.windows` block and one or more Windows
 
 Base images are never downloaded, built or committed by this repository. Prepare Windows Server 2025 and Windows 11 from licensed media on an isolated workstation with the offline recipe in [guest/windows/README.md](../guest/windows/README.md). Images are unactivated, with no baked product key, site addresses, keys or samples. Licensing is applied per job from the catalog's public `cape.managed.windows.license` block, carried in the read-only `C4SEED` CD.
 
-Stage the compressed qcow2 files on the host in `/var/lib/c4-sandbox/windows/` as root-owned regular files with mode `0444` in a root-owned directory with mode `0711`:
+Stage the compressed qcow2 files on the host in `/var/lib/c4-sandbox/windows/` as root-owned regular files with mode `0444` in a root-owned directory with mode `0711`. Each host filename must equal the basename of the corresponding catalog `path`: the example catalog uses `windows-server-2025-cape.qcow2` and `windows-11-cape.qcow2`, while the Backbone site catalog uses `server-2025.qcow2` and `client-11.qcow2`. Adjust the source names below if your catalog uses different paths.
 
 ```sh
 sudo install -d -o root -g root -m 0711 /var/lib/c4-sandbox/windows
@@ -40,10 +40,10 @@ sudo install -o root -g root -m 0444 windows-11-cape.qcow2 /var/lib/c4-sandbox/w
 sha256sum /var/lib/c4-sandbox/windows/*.qcow2
 ```
 
-Copy each SHA-256 into `cape.managed.windows.images.<name>.sha256` in the catalog, then verify and write the manifest:
+Copy each SHA-256 into `cape.managed.windows.images.<name>.sha256` in the catalog, then verify and write the manifest (the directory is root-owned `0711` and the command writes the root-owned `0444` manifest, so run it with `sudo`):
 
 ```sh
-C4_ENVIRONMENTS_FILE=environments.json PYTHONPATH=src \
+sudo env C4_ENVIRONMENTS_FILE=environments.json PYTHONPATH=src \
   python3 -m environments --verify-images /var/lib/c4-sandbox/windows
 ```
 
@@ -198,4 +198,4 @@ With the example catalog, `--cape-live cape-debian` submits a harmless Bash scri
 
 An isolated deployment with [CAPEv2 at dadfb441](https://github.com/kevoreilly/CAPEv2/tree/dadfb44166a7e0b5019dc5df0172a3a517996907) used an Ubuntu 24.04 guest for a harmless compiled ELF and a Debian 13 guest for offline scripts. The Ubuntu run checked public DNS, HTTP and HTTPS to `example.com`, the HTTP response in the report, keyboard input and file evidence from the same guest. The test used synthetic operator identities. Verify your own sign-in, isolation and retention policies before enabling submissions.
 
-Managed Windows support is covered by offline tests for catalog validation, image verification and manifest rejection, QEMU/OVMF/swtpm command construction, seed and licensing parsing, per-job cleanup and free-space admission, live BSON/pcap projection, and report normalization. A live acceptance run on a disposable deployment with both staged base images (Windows Server 2025 and Windows 11, offline and web benign inputs, desktop/events/reconnect/report replacement, cancellation/timeout/killed-worker cleanup, and Linux/EC2 regression) is still required before relying on Windows analysis in production; see the Backbone live acceptance checklist.
+Managed Windows support is covered by offline tests for catalog validation, image verification and manifest rejection, QEMU/OVMF/swtpm command construction, seed and licensing parsing, per-job cleanup and free-space admission, live BSON/pcap projection (including `test_cape_host`, which needs `requirements-dev.txt` for dpkt), and report normalization. A live acceptance run on a disposable deployment with both staged base images (Windows Server 2025 and Windows 11, offline and web benign inputs, desktop/events/reconnect/report replacement, cancellation/timeout/killed-worker cleanup, and Linux/EC2 regression) is still required before relying on Windows analysis in production; see the Backbone live acceptance checklist.

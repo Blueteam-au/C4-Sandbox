@@ -119,10 +119,15 @@ Place each staged image at
 in a root-owned directory with mode `0711` (traversable but not writable by
 the worker UID), then copy the SHA-256 values into the catalog's
 `cape.managed.windows.images.*.sha256` fields and generate the verified
-manifest with:
+manifest. The staged host filename must exactly equal the basename of the
+catalog `path` entry: the example catalog uses `windows-server-2025-cape.qcow2`
+and `windows-11-cape.qcow2`; the Backbone site catalog uses `server-2025.qcow2`
+and `client-11.qcow2`. Rename the files if your catalog paths differ. Run the
+verification with `sudo` because the directory is root-owned `0711` and the
+command writes the root-owned `0444` manifest:
 
 ```sh
-C4_ENVIRONMENTS_FILE=environments.json PYTHONPATH=src \
+sudo env C4_ENVIRONMENTS_FILE=environments.json PYTHONPATH=src \
   python3 -m environments --verify-images /var/lib/c4-sandbox/windows
 ```
 
