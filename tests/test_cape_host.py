@@ -152,6 +152,7 @@ class WindowsEvidenceTests(unittest.TestCase):
         self.assertFalse(self.source.poll())
         self.assertTrue(self.source.gap)
 
+        self.source.gap = False
         protobuf = self.directory / "logs/2.protobuf"
         protobuf.write_bytes(b"\x0a\x08fixture!")
         self.assertEqual(self.source.poll(), [])
