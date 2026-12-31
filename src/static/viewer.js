@@ -43,7 +43,7 @@ function restore() {
 el("return-view").onclick = restore;
 el("pop").onclick = () => {
   const canvas = display.querySelector("canvas");
-  const [width, height] = job.settings?.resolution.split("x") || [canvas.width, canvas.height];
+  const [width, height] = job.settings?.resolution?.split("x") || [canvas.width, canvas.height];
   popup = window.open("", "_blank", "popup,width=" + width + ",height=" + height);
   if (!popup) {
     message("Allow pop-ups for this site to open the desktop separately.");

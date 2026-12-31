@@ -46,20 +46,69 @@ def resolve(profile_id, mode, values):
     return profile, Settings(**settings)
 
 
-def cape_environment(mode, profile):
+def cape_choices(item):
+    choices = {"duration": [item["analysis_seconds"]]}
+    if "managed" in CAPE:
+        profile = PROFILES[item["profile"]]
+        choices.update(network=[profile.network], enforce_timeout=[True], package=["auto"], procdump=[False],
+                       vcpus=profile.vcpus, memory_mib=profile.memory_mib, resolution=profile.resolution)
+    return choices | item.get("run", {})
+
+
+def cape_environment(mode, profile, values=None):
     if CAPE["workers"]:
-        if mode == "cape-import" and profile is None:
+        if mode == "cape-import" and profile is None and values is None:
             return None
-        if mode == "cape-submit" and CAPE["api_url"]:
+        if mode == "cape-submit" and (CAPE["api_url"] or "managed" in CAPE):
             for item in CAPE["environments"]:
                 if profile == item["id"]:
-                    return item
+                    if values is None and "run" not in item and "managed" not in CAPE:
+                        return item
+                    choices = cape_choices(item)
+                    if values is None:
+                        values = {}
+                    if not isinstance(values, dict) or not values.keys() <= choices.keys():
+                        raise ValueError("Unsupported CAPEv2 run setting.")
+                    settings = {}
+                    for key, options in choices.items():
+                        value = values.get(key, options[0])
+                        if type(value) is not type(options[0]) or value not in options:
+                            raise ValueError(f"Choose an available CAPEv2 value for {key}.")
+                        settings[key] = value
+                    return item | {"settings": settings}
     raise ValueError("Select an available CAPEv2 option.")
+
+
+def cape_task_fields(entry, verifier=None):
+    """Translate a validated selection into CAPE's add_path or REST fields."""
+    settings = entry.get("settings", {})
+    fields = {"timeout": settings.get("duration", entry["analysis_seconds"])}
+    for key in ("machine", "platform"):
+        if entry[key]:
+            fields[key] = entry[key]
+    if settings.get("package", "auto") != "auto":
+        fields["package"] = settings["package"]
+    options = []
+    if settings.get("arguments"):
+        options.append("arguments=" + settings["arguments"])
+    if "procdump" in settings:
+        options.append("procdump=" + str(int(settings["procdump"])))
+    if options:
+        fields["options"] = ",".join(options)
+    for key in ("memory", "enforce_timeout", "route", "priority"):
+        if key in settings:
+            fields[key] = settings[key]
+    if verifier:
+        fields["custom"] = verifier
+        fields.setdefault("enforce_timeout", True)
+    return fields
 
 
 def encode_job(job):
     if job.profile.pool == "cape":
         header = dict(version=1, revision=REVISION, name=job.name, mode=job.mode, profile=job.profile.id)
+        if job.settings is not None:
+            header["settings"] = job.settings
         return json.dumps(header, ensure_ascii=False).encode() + b"\n" + job.sample
     header = dict(version=1, revision=REVISION, profile=job.profile.id, mode=job.mode, settings=asdict(job.settings))
     return json.dumps(header, separators=(",", ":")).encode() + b"\n" + job.sample
@@ -95,15 +144,20 @@ def compose_env():
     if CONFIG["windows"]["workers"]:
         files.append("compose.windows.yml")
     cape = CONFIG.get("cape", {})
+    extra = {}
     if cape.get("workers"):
         files.append("compose.cape.yml")
         if cape["api_url"]:
             files.append("compose.cape-api.yml")
+        elif "managed" in cape:
+            files.append("compose.cape-managed.yml")
+            extra = {"CAPE_" + key.upper(): cape["managed"][key]
+                     for key in ("revision", "worker_cpus", "worker_memory_mib", "scratch_mib")}
     return dict(COMPOSE_FILE=":".join(files), C4_ENVIRONMENTS_FILE=f"'{path}'",
                 CONFIG_REVISION=REVISION, WORKERS=linux["workers"],
                 WORKER_CPUS=linux["worker_cpus"], WORKER_MEMORY_MIB=linux["worker_memory_mib"],
                 SCRATCH_MIB=linux["scratch_mib"], WINDOWS_WORKERS=CONFIG["windows"]["workers"],
-                CAPE_WORKERS=cape.get("workers", 0))
+                CAPE_WORKERS=cape.get("workers", 0), **extra)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ def excluded(web, extra=()):
     return list(collapse_addresses(networks))
 
 
-def policy(web, blocked):
+def policy(web, blocked, *, output_rules="", input_rules=""):
     dns = ", ".join(str(IPv4Address(ip)) for ip in web["dns"])
     denied = ", ".join(map(str, blocked))
     ports = ", ".join(map(str, web["tcp_ports"]))
@@ -42,7 +42,7 @@ def policy(web, blocked):
     return f"""table inet c4_guest {{
     chain output {{
         type filter hook output priority -150; policy drop;
-        meta nfproto != ipv4 counter drop
+        meta nfproto != ipv4 counter drop{output_rules}
         ip daddr {{ {denied} }} counter drop
         ct state invalid counter drop
         ct state established counter accept
@@ -52,7 +52,7 @@ def policy(web, blocked):
         counter drop
     }}
     chain input {{
-        type filter hook input priority filter; policy drop;
+        type filter hook input priority filter; policy drop;{input_rules}
         ct state established,related counter accept
     }}
     chain forward {{

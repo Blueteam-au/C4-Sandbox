@@ -4,7 +4,7 @@ const selector = el("profile");
 const panel = el("vm-panel");
 const drafts = new Map();
 const key = id => "c4.sandbox.vm.v1." + id;
-const format = {
+export const format = {
   vcpus: n => n + (n === 1 ? " vCPU" : " vCPUs"),
   memory_mib: n => n % 256 ? n + " MiB" : n / 1024 + " GiB",
   resolution: value => value.replace("x", " × "),

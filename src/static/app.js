@@ -48,7 +48,7 @@ async function api(path, options) {
 function launchControls() {
   const disabled = pending || signedOut || !machine.profile();
   el("profile").disabled = el("advanced").disabled = el("demo").disabled = disabled;
-  for (const id of ["interactive-engine", "cape-engine", "cape-profile", "cape-action"]) el(id).disabled = disabled;
+  for (const id of ["interactive-engine", "cape-engine", "cape-profile", "cape-action", "cape-advanced"]) el(id).disabled = disabled;
   el("file").disabled = disabled;
   el("start").disabled = disabled || !file;
 }
@@ -90,14 +90,16 @@ async function submit(item, mode) {
   message("");
   try {
     const query = new URLSearchParams({name: item.name, mode});
-    if (mode === "cape-submit") query.set("profile", cape.environment().id);
-    else if (mode !== "cape-import") {
+    const headers = {"Content-Type": "application/octet-stream", "X-C4-Environment": machine.revision};
+    if (mode === "cape-submit") {
+      query.set("profile", cape.environment().id);
+      headers["X-C4-CAPE-Settings"] = JSON.stringify(cape.settings());
+    } else if (mode !== "cape-import") {
       query.set("profile", machine.profile().id);
       for (const [key, value] of Object.entries(machine.settings())) query.set(key, value);
     }
     const job = await api("?" + query, {
-      method: "POST", body: item,
-      headers: {"Content-Type": "application/octet-stream", "X-C4-Environment": machine.revision}
+      method: "POST", body: item, headers
     });
     clearFile();
     sessions.unshift(job);
@@ -229,7 +231,6 @@ function render(job) {
 
 function select(id) {
   generation++;
-  if (!id && cape.selected && !cape.importing()) el("interactive-engine").click();
   el("drawer").close();
   viewer.reset(!!id);
   cape.reset();
@@ -280,7 +281,7 @@ function newTask() {
     select(null);
     return;
   }
-  const remote = task.mode === "cape-submit" && task.status !== "queued";
+  const remote = task.mode === "cape-submit" && !task.cape.managed && task.status !== "queued";
   el("active-note").textContent = remote ? cape.remoteNotice : "You already have a task in progress. End it before starting a new one.";
   el("end-new").textContent = remote ? "Stop tracking and start new task" : "End and start new task";
   dialog("active", "Task in progress");
@@ -325,9 +326,10 @@ el("name").onclick = el("details").onclick = () => {
     const data = current.findings;
     describeList("file-info", {
       Filename: current.name, "SHA-256": current.sha256, Size: bytes(current),
-      Source: current.telemetry.source, "CAPEv2 task": data.task_id, Environment: current.label,
-      Platform: data.platform || "Unreported", Package: data.package || "Unreported",
-      "Reported start": data.started || "Unreported", "Collected by C4": date(current),
+      Source: current.telemetry.source, "CAPEv2 task": current.cape.task_id || "Pending", Environment: current.label,
+      ...cape.describe(current.settings),
+      Platform: data?.platform || "Unreported", "Reported package": data?.package || "Unreported",
+      "Reported start": data?.started || "Unreported", "Collected by C4": date(current),
       Coverage: "Selected metadata. The original report and payloads are excluded from this export."
     });
   } else describeList("file-info", {
@@ -361,8 +363,8 @@ async function refresh() {
     uploadMiB = data.upload_mib;
     if (machine.sync(data, current)) {
       if (file) message("Guest settings changed. Review the environment and choose your file again.");
-      cape.configure(data.cape, () => {
-        clearFile();
+      cape.configure(data.cape, preserveFile => {
+        if (!preserveFile) clearFile();
         machine.update();
         el("demo").title = "Run a harmless example";
         el("demo").querySelector("use").setAttribute("href", "/static/icons.svg#play");

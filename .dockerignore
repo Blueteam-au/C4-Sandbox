@@ -4,6 +4,12 @@
 !guest/**
 !src
 !src/**
+!cape_host
+!cape_host/*.py
+!cape_host/resultserver.patch
+!cape_host/managed.patch
+!cape_host/managed
+!cape_host/managed/*.conf
 **/__pycache__/
 **/environments.json
 **/*.pem

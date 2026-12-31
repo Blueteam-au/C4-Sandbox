@@ -146,8 +146,49 @@ def check_windows(pool, *, resolved=False):
                 and number(image["disk_gib"], 30, 1024), "Invalid Windows Server image.")
 
 
-def check_cape(cape):
-    fields(cape, "workers api_url environments deadline_seconds poll_seconds report_mib", "cape")
+def check_run(row, maximum, *, managed=False):
+    """The first configured choice is the default. Never accept opaque CAPE options."""
+    valid = {
+        "duration": lambda v: number(v, 30, maximum),
+        "package": lambda v: isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,39}", v),
+        "arguments": lambda v: isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9_.: /+-]{0,160}", v),
+        "enforce_timeout": lambda v: type(v) is bool,
+    }
+    if managed:
+        valid["network"] = lambda v: v in ("offline", "web")
+        valid["procdump"] = lambda v: type(v) is bool
+    else:
+        valid.update(priority=lambda v: number(v, 1, 10), memory=lambda v: type(v) is bool,
+                     route=identifier)
+    choices = row.get("run", {})
+    require(isinstance(choices, dict) and choices.keys() <= valid.keys(), "Unsupported CAPEv2 run option.")
+    for key, items in choices.items():
+        require(isinstance(items, list) and 1 <= len(items) <= 24 and all(valid[key](item) for item in items)
+                and unique_list(items), f"Invalid CAPEv2 choices for {key}.")
+    if "duration" in choices:
+        require(choices["duration"][0] == row["analysis_seconds"], "CAPE duration must start with the default.")
+
+
+def check_managed(worker, linux):
+    fields(worker, "revision control_cidr result_port poll_ms worker_cpus worker_memory_mib scratch_mib",
+           "cape.managed")
+    require(isinstance(worker["revision"], str) and re.fullmatch(r"[a-f0-9]{40}", worker["revision"])
+            and number(worker["result_port"], 1024, 65535) and number(worker["poll_ms"], 50, 2000)
+            and number(worker["worker_cpus"], 1, 64) and number(worker["worker_memory_mib"], 3072, 262144)
+            and number(worker["scratch_mib"], 512, 8192), "Invalid managed CAPEv2 build or resource limits.")
+    link = IPv4Network(worker["control_cidr"])
+    require(link.prefixlen == 30 and any(link.subnet_of(item) for item in PRIVATE_LANS)
+            and not link.overlaps(IPv4Network(linux["guest_cidr"])), "Use a separate private /30 for CAPE control.")
+
+
+def check_cape(cape, profiles, linux):
+    require(isinstance(cape, dict), "Invalid CAPEv2 configuration.")
+    managed = "managed" in cape
+    fields(cape, "workers api_url environments deadline_seconds poll_seconds report_mib" +
+           (" managed" if managed else ""), "cape")
+    if managed:
+        check_managed(cape["managed"], linux)
+        require(cape["api_url"] == "" and linux["workers"], "Managed CAPEv2 needs C4 Linux and no remote API.")
     require(number(cape["workers"], 0, 8) and number(cape["deadline_seconds"], 60, 7200)
             and number(cape["poll_seconds"], 2, 60) and number(cape["report_mib"], 1, 32),
             "Invalid CAPEv2 capacity, deadline, polling interval or report size.")
@@ -155,10 +196,11 @@ def check_cape(cape):
             "Configure a list of CAPEv2 environments.")
     ids = set()
     for row in cape["environments"]:
-        keys = "id label machine platform analysis_seconds"
-        fields(row, keys + (" live" if isinstance(row, dict) and "live" in row else ""), "CAPE environment")
+        keys = "id label machine platform analysis_seconds" + (" profile" if managed else "")
+        require(isinstance(row, dict), "Invalid CAPEv2 environment.")
+        fields(row, keys + "".join(" " + key for key in ("live", "run") if key in row), "CAPE environment")
         live = row.get("live", False)
-        require(type(live) is bool and (not live or (cape["api_url"] and row["machine"]
+        require(type(live) is bool and (not live or ((managed or cape["api_url"]) and row["machine"]
                                                     and row["platform"] == "linux")),
                 "Live CAPEv2 requires a private endpoint and named Linux machine.")
         require(identifier(row["id"]) and row["id"] not in ids
@@ -168,7 +210,28 @@ def check_cape(cape):
                 and row["platform"] in ("", "linux", "windows")
                 and number(row["analysis_seconds"], 30, min(3600, cape["deadline_seconds"] - 30)),
                 "Invalid or duplicate CAPEv2 environment.")
+        maximum = cape["deadline_seconds"] - 30
+        if managed:
+            worker = cape["managed"]
+            require(live and identifier(row["profile"]) and row["profile"] in profiles
+                    and re.fullmatch(r"[a-z][a-z0-9_-]{2,39}", row["machine"])
+                    and row["machine"] not in ("c4", "yes", "true", "off", "false", "none", "first"),
+                    "Choose a C4 Linux profile and a named live machine.")
+            profile = profiles[row["profile"]]
+            maximum -= profile.boot_timeout
+            require(profile.pool == "linux" and row["analysis_seconds"] <= maximum
+                    and max(profile.vcpus) <= worker["worker_cpus"]
+                    and max(profile.memory_mib) + worker["scratch_mib"] + 1536 <= worker["worker_memory_mib"],
+                    "Allow space and time for the Linux VM, boot, CAPE and report generation.")
+        check_run(row, min(3600, maximum), managed=managed)
+        if managed:
+            choices = row.get("run", {})
+            require(profile.network == "web" or "web" not in choices.get("network", []),
+                    "An offline Linux profile cannot gain web access.")
+            require(set(choices.get("package", [])) <= {"auto", "generic", "bash", "python"},
+                    "Unsupported CAPEv2 Linux package.")
         ids.add(row["id"])
+    require(not managed or ids, "Choose at least one managed CAPEv2 environment.")
     if cape["api_url"] == "":
         return
     require(ids, "Private CAPEv2 submissions need at least one approved environment.")
@@ -182,8 +245,6 @@ def check_cape(cape):
 def catalog(config):
     sections = "version default_profile limits web linux windows hardware profiles"
     fields(config, sections + (" cape" if "cape" in config else ""), "environments")
-    if "cape" in config:
-        check_cape(config["cape"])
     require(type(config["version"]) is int and config["version"] == 1, "Unknown configuration version.")
     limits = config["limits"]
     fields(limits, "upload_mib parallel_uploads upload_timeout queued_jobs pending_mib queue_timeout "
@@ -245,6 +306,8 @@ def catalog(config):
                 f"No profiles for enabled {family} workers.")
     require(len({p.network for p in result.values() if p.pool == "windows"}) <= 1,
             "Profiles using one Windows subnet must share its network policy.")
+    if "cape" in config:
+        check_cape(config["cape"], result, config["linux"])
     return result
 
 

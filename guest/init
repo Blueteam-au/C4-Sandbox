@@ -5,6 +5,11 @@ mkdir -p /proc /sys /dev /run
 mount -t devtmpfs devtmpfs /dev
 exec </dev/null >/dev/ttyS1 2>&1
 mount -t proc proc /proc
+# CAPEv2's Linux tracer writes to /dev/stderr. devtmpfs has no descriptor aliases.
+ln -s /proc/self/fd /dev/fd
+ln -s /proc/self/fd/0 /dev/stdin
+ln -s /proc/self/fd/1 /dev/stdout
+ln -s /proc/self/fd/2 /dev/stderr
 mount -t sysfs sysfs /sys
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts -o gid=5,mode=620
@@ -14,9 +19,15 @@ printf '127.0.0.1 localhost %s\n' "$C4_HOST" > /etc/hosts
 ip link set lo up
 stty -F /dev/ttyS0 raw -echo 115200
 while read -r module; do insmod "$module"; done < /opt/c4/modules
-if [[ $C4_NETWORK == web ]]; then
-  ip addr add "$C4_ADDRESS" dev eth0
+web_device=eth0
+if [[ -n ${C4_CONTROL:-} ]]; then
+  ip addr add "$C4_CONTROL" dev eth0
   ip link set eth0 up
+  web_device=eth1
+fi
+if [[ $C4_NETWORK == web ]]; then
+  ip addr add "$C4_ADDRESS" dev "$web_device"
+  ip link set "$web_device" up
   ip route add default via "$C4_GATEWAY"
   IFS=, read -ra resolvers <<< "$C4_DNS"
   printf 'nameserver %s\n' "${resolvers[@]}" > /etc/resolv.conf
@@ -34,8 +45,10 @@ for _ in {1..100}; do
 done
 test -c /dev/keyboard
 test -c /dev/mouse
-mv /sample /home/analyst/sample
-chmod 0700 /home/analyst/sample
+if [[ -z ${C4_CONTROL:-} ]]; then
+  mv /sample /home/analyst/sample
+  chmod 0700 /home/analyst/sample
+fi
 Xorg :0 -config /opt/c4/xorg.conf -noreset -nolisten tcp -ac vt1 &
 for _ in {1..100}; do
   if xdpyinfo >/dev/null 2>&1; then break; fi
@@ -47,6 +60,15 @@ xsetroot -solid '#0e2842'
 cd /home/analyst
 export HOME=/home/analyst USER=analyst LOGNAME=analyst C4_NETWORK
 setpriv --reuid=analyst --regid=analyst --init-groups --no-new-privs jwm -f /opt/c4/jwmrc &
+if [[ -n ${C4_CONTROL:-} ]]; then
+  # CAPE supplies the analysis package and file over the per-guest control link.
+  setpriv --reuid=analyst --regid=analyst --init-groups --no-new-privs \
+    xterm -title 'Analyst terminal' -geometry 80x20+40+40 -fa 'DejaVu Sans Mono' -fs 12 \
+    -b 16 -bg '#071525' -fg '#e4f2ff' -cr '#57d6ff' &
+  cd /root
+  export HOME=/root USER=root LOGNAME=root
+  exec /usr/bin/python3 -u /agent.py "${C4_CONTROL%/*}"
+fi
 # Trace the interactive subtree, including the submitted file and later terminal commands.
 # strace can write one line in several syscalls. Frame each complete record
 # below PIPE_BUF before multiplexing it with the independent resource meter.

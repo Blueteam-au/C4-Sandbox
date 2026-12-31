@@ -42,7 +42,7 @@
             <label for="cape-action">CAPEv2 task</label>
             <select id="cape-action">
               <option value="cape-import">Open an existing report</option>
-              <option value="cape-submit">Submit to private CAPEv2</option>
+              <option value="cape-submit">Run a file</option>
             </select>
           </div>
           <h3 id="pick-title">1. Choose a file to analyse</h3>
@@ -58,8 +58,10 @@
           </div>
           <div id="cape-options" hidden>
             <div id="cape-machines" hidden>
-              <label for="cape-profile">Server environment</label>
+              <label for="cape-profile">Environment</label>
               <select id="cape-profile"></select>
+              <button type="button" id="cape-advanced" aria-haspopup="dialog">Run settings</button>
+              <span id="cape-summary" aria-live="polite"></span>
             </div>
             <p id="cape-policy"></p>
           </div>
@@ -202,6 +204,16 @@
 
 <dialog id="drawer" aria-labelledby="panel-title">
   <div class="dialog-title"><h2 id="panel-title"></h2><button class="square" id="close" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#x"></use></svg></button></div>
+  <form id="cape-settings-panel" hidden>
+    <h3 id="cape-settings-title"></h3>
+    <div class="vm-fields" id="cape-fields"></div>
+    <p id="cape-settings-note"></p>
+    <div class="actions">
+      <button type="button" id="cape-defaults">Restore defaults</button>
+      <button type="button" id="cape-cancel">Cancel</button>
+      <button type="submit" class="primary">Apply</button>
+    </div>
+  </form>
   <form id="vm-panel" hidden>
     <h3 id="vm-title"></h3>
     <p id="vm-network"></p>
@@ -265,7 +277,8 @@
     <p>Guests with web access can send data to public sites. Check Advanced for the selected policy before starting. Choose an offline profile when a file must stay isolated.</p>
     <div id="cape-help" hidden>
       <h3>CAPEv2</h3>
-      <p>Open a CAPEv2 JSON report to inspect findings without running a sample. On a private server, choose a Linux environment marked Live desktop to interact with the guest and watch a preview of its activity. Stop tracking closes your connection. The server can continue analysing the file.</p>
+      <p>Choose Run a file, select an environment and review Run settings before starting. Start live analysis lets you interact with the guest and watch its activity. Ending a C4 guest stops the analysis. Stop tracking disconnects from an external server where the task can continue.</p>
+      <p>Open an existing report to inspect CAPEv2 JSON without running or forwarding a sample.</p>
       <p>The completed report replaces the preview after C4 verifies the task number and file hash. Counts and timing can change. An empty timestamp or PID means the source supplied no attribution.</p>
     </div>
     <h3>Private tasks</h3>

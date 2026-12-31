@@ -21,10 +21,10 @@ class LiveRelay:
         self.socket = None
         self.listener = None
 
-    def prepare(self, form):
+    @property
+    def verifier(self):
         # CAPE records only the verifier in its task metadata. Each submission has a fresh proof.
-        form.add_field("custom", "c4live-" + sha256(self.proof.encode()).hexdigest())
-        form.add_field("enforce_timeout", "1")
+        return "c4live-" + sha256(self.proof.encode()).hexdigest()
 
     def start(self, client, url, task, machine, checksum):
         if self.listener is None:

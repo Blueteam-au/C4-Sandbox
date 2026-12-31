@@ -1,0 +1,44 @@
+SPDX-License-Identifier: GPL-3.0-only
+Managed Linux adjustments for C4 Sandbox. See README.md for upstream notices.
+
+diff --git a/analyzer/linux/modules/packages/generic.py b/analyzer/linux/modules/packages/generic.py
+index 5a758e0..5b47f8a 100644
+--- a/analyzer/linux/modules/packages/generic.py
++++ b/analyzer/linux/modules/packages/generic.py
+@@ -3,7 +3,7 @@
+ # This software may be modified and distributed under the terms
+ # of the MIT license. See the LICENSE file for details.
+
+-from os import system
++from os import chmod
+
+ from lib.core.packages import Package
+
+@@ -12,8 +12,6 @@ class Generic(Package):
+     """Generic analysis package."""
+
+     def prepare(self):
+-        # Make sure that our target is executable
+-        # /usr/bin/open will handle it
+-        system(f'/bin/chmod +x "{self.target}"')
+-        self.args = [self.target] + self.args
+-        self.target = "sh -c"
++        # C4 stages a safe basename. Keep the supplied arguments on the executable.
++        # Using sh -c with the path alone would consume the first argument as $0.
++        chmod(self.target, 0o700)
+diff --git a/lib/cuckoo/core/rooter.py b/lib/cuckoo/core/rooter.py
+index ccbe2b4..52f8bf5 100644
+--- a/lib/cuckoo/core/rooter.py
++++ b/lib/cuckoo/core/rooter.py
+@@ -93,6 +93,11 @@ def rooter(command, *args, **kwargs):
+     If the rooter cannot be reached, "exception" is set and ROOTER_UNAVAILABLE is True, so callers that
+     check "exception" fail closed instead of treating a command that never ran as a success.
+     """
++    # C4 installs nftables before registration and never starts a privileged
++    # routing daemon. Return the existing optional-unavailable result explicitly.
++    # Never report success for a missing command or suppress a required route.
++    if cfg.cuckoo.machinery == "c4" and not cfg.cuckoo.rooter and not rooter_required():
++        return {"output": None, "exception": "C4 has no rooter", ROOTER_UNAVAILABLE: True}
+     ret = send_socket_command(
+         cfg.cuckoo.rooter, command, *args, socket_timeout=cfg.cuckoo.get("rooter_timeout", DEFAULT_SOCKET_TIMEOUT), **kwargs
+     )

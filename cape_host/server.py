@@ -108,7 +108,7 @@ class Companion:
         self.started = monotonic()
 
     async def forward(self, ws):
-        source = Evidence(self.directory, self.machine["ip"], self.machine["http_ports"])
+        source = Evidence(self.directory, self.machine.get("capture_ip", self.machine["ip"]), self.machine["http_ports"])
         try:
             while True:
                 rows = source.poll()

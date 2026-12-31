@@ -536,6 +536,13 @@ dd { overflow-wrap: anywhere; }
 #engines [aria-pressed=true], .cape-tabs [aria-pressed=true] { background: #086999; color: white; box-shadow: inset 0 -3px var(--mint); }
 #cape-mode, #cape-machines { margin: 12px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--ice); font-size: 13px; }
 #cape-mode select, #cape-machines select { flex: 1; color: white; max-width: 100%; }
+#cape-machines select { flex-basis: 155px; }
+#cape-advanced { background: #095d89; border: 1px solid #3696bd; border-radius: 3px; padding: 8px 12px; color: #d5f5ff; }
+#cape-advanced:enabled:hover { background: #147cad; color: white; }
+#cape-advanced.custom { border-color: var(--mint); color: var(--mint); }
+#cape-summary { flex: 1 0 100%; line-height: 1.6; color: #b9e6ff; overflow-wrap: anywhere; }
+#cape-fields label { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+#cape-settings-panel .actions { flex-wrap: wrap; }
 #cape-policy { margin: 15px 0 18px; font-size: 13px; line-height: 1.5; color: #c4e8fe; }
 .pick:has(#demo[hidden]) { grid-template-columns: 1fr; }
 .pick:has(#demo[hidden]) #drop { border: none; }
@@ -599,3 +606,10 @@ dd { overflow-wrap: anywhere; }
   #cape-policy { margin-block: 8px 12px; font-size: 12px; }
 }
 @media (max-width: 960px) { #cape-counts { display: none; } }
+@media (max-width: 455px) {
+  #cape-machines > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #cape-machines select { flex-basis: 120px; }
+  #cape-advanced { padding-inline: 9px; }
+  #cape-board header { flex-wrap: wrap; gap: 4px 8px; }
+  #cape-settings-panel .actions button { padding-inline: 8px; }
+}

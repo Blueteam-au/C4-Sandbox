@@ -1,4 +1,4 @@
-"""Import a CAPEv2 file report, or submit one file to a configured private CAPEv2 API."""
+"""Import a report, dispatch one managed analysis or submit to a private CAPEv2 API."""
 
 import asyncio
 from hashlib import sha256
@@ -12,20 +12,23 @@ import aiohttp
 from catalog import unique_fields
 from cape_live import LiveRelay, deny_redirect
 from cape_report import ReportError, integer, load_report, obj
-from environments import CAPE, LIMITS, MAX_FILE, REVISION, cape_environment
+from environments import CAPE, LIMITS, MAX_FILE, REVISION, cape_environment, cape_task_fields
 
 
 def decode_request(data):
-    end = data.find(b"\n", 0, 1025)
+    end = data.find(b"\n", 0, 2049)
     if end < 1 or not 0 < len(data) - end - 1 <= MAX_FILE:
         raise ValueError("Invalid job length.")
     header = json.loads(data[:end], object_pairs_hook=unique_fields)
-    if (not isinstance(header, dict) or set(header) != {"mode", "name", "profile", "revision", "version"}
+    if (not isinstance(header, dict) or set(header) - {"settings"} != {"mode", "name", "profile", "revision", "version"}
+            or ("settings" in header and not isinstance(header["settings"], dict))
             or type(header["version"]) is not int or header["version"] != 1 or header["revision"] != REVISION
             or not isinstance(header["name"], str) or not header["name"].isprintable()
             or not re.fullmatch(r"[^/\\]{1,160}", header["name"])):
         raise ValueError("Invalid CAPEv2 job.")
-    environment = cape_environment(header["mode"], header["profile"])
+    environment = cape_environment(header["mode"], header["profile"], header.get("settings"))
+    if environment and header.get("settings") != environment.get("settings"):
+        raise ValueError("Incomplete CAPEv2 settings.")
     return header["name"], environment, data[end + 1:]
 
 
@@ -60,18 +63,18 @@ async def api(client, path, data=None):
     return result
 
 
+def sample_name(name):
+    extension = Path(name).suffix
+    suffix = extension if re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", extension) else ".bin"
+    return "sample" + suffix
+
+
 async def analyse(client, name, sample, environment, progress, live=None):
     # Submit once. A connection failure does not establish whether CAPE accepted the task.
     form = aiohttp.FormData()
-    extension = Path(name).suffix
-    suffix = extension if re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", extension) else ".bin"
-    form.add_field("file", sample, filename="sample" + suffix, content_type="application/octet-stream")
-    form.add_field("timeout", str(environment["analysis_seconds"]))
-    if live:
-        live.prepare(form)
-    for key in ("machine", "platform"):
-        if environment[key]:
-            form.add_field(key, environment[key])
+    form.add_field("file", sample, filename=sample_name(name), content_type="application/octet-stream")
+    for key, value in cape_task_fields(environment, live.verifier if live else None).items():
+        form.add_field(key, str(int(value)) if isinstance(value, bool) else str(value))
     submitted = await api(client, "create/file/", form)
     ids = obj(submitted["data"]).get("task_ids")
     if not isinstance(ids, list) or len(ids) != 1 or not (task := integer(ids[0])):
@@ -109,6 +112,11 @@ async def process(channel, data, auth, live=None):
         name, environment, sample = decode_request(data)
         if environment is None:
             report = load_report(sample, max_bytes=MAX_FILE, max_events=LIMITS["events"])
+        elif "managed" in CAPE:
+            from cape_managed import analyse_managed
+
+            async with asyncio.timeout(CAPE["deadline_seconds"]):
+                report = await analyse_managed(sample_name(name), sample, environment, progress, live)
         else:
             token, context = auth
             trace = aiohttp.TraceConfig()
@@ -130,7 +138,9 @@ async def process(channel, data, auth, live=None):
     except ReportError as error:
         await channel.send_json(dict(error=str(error)))
     except (TimeoutError, aiohttp.ClientError, OSError):
-        await channel.send_json(dict(error="Private CAPEv2 connection failed or timed out. Check the remote task."))
+        message = ("C4 could not complete the managed CAPEv2 run within the worker limits." if "managed" in CAPE
+                   else "Private CAPEv2 connection failed or timed out. Check the remote task.")
+        await channel.send_json(dict(error=message))
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         await channel.send_json(dict(error="Invalid CAPEv2 job or report structure."))
 
@@ -154,7 +164,7 @@ async def main():
     auth = credentials() if CAPE["api_url"] else None
     async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path="/cape-broker/worker.sock")) as client:
         async with client.ws_connect("http://broker/v1?revision=" + REVISION, heartbeat=15,
-                                     max_msg_size=MAX_FILE + 1024) as channel:
+                                     max_msg_size=MAX_FILE + 2048) as channel:
             await run(channel, auth)
 
 

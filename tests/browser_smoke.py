@@ -272,6 +272,8 @@ def exercise_cape(page, capture=lambda name: None):
     find = page.locator
     expect(find("#cape-engine")).to_be_enabled(timeout=120000)
     find("#cape-engine").click()
+    if find("#cape-mode").is_visible():
+        find("#cape-action").select_option("cape-import")
     expect(find("#cape-action")).to_have_value("cape-import")
     expect(find("#advanced")).to_be_hidden()
     capture("cape-launch")
@@ -338,13 +340,34 @@ def exercise_cape_live(page, environment, capture=lambda name: None):
     find = page.locator
     expect(find("#cape-engine")).to_be_enabled(timeout=120000)
     find("#cape-engine").click()
-    find("#cape-action").select_option("cape-submit")
+    expect(find("#cape-action")).to_have_value("cape-submit")
     find("#cape-profile").select_option(environment)
     expect(find("#cape-policy")).to_contain_text("live desktop")
-    body = (b"#!/bin/bash\nset -eu\numask 077\nsleep 1\n"
-            b"printf 'C4 sample\\n' > /tmp/c4-live-example.txt\n"
-            b"cat /tmp/c4-live-example.txt\ncp /tmp/c4-live-example.txt /tmp/c4-live-copy.txt\nsleep 12\n")
+    find("#cape-advanced").click()
+    panel = find("#cape-settings-panel")
+    expect(panel).to_be_visible()
+    managed = panel.locator('[name="vcpus"]').count()
+    requested = dict(package="bash", network="offline", duration=60, arguments="--version",
+                     resolution="1024x768", memory_mib=2048, vcpus=2)
+    if managed:
+        for name, value in requested.items():
+            panel.locator(f'[name="{name}"]').select_option(str(value))
+    capture("live-settings")
+    panel.locator('[type="submit"]').click()
+    body = b"#!/bin/bash\nset -eu\numask 077\nsleep 1\n"
+    if managed:
+        # Check the actual guest, independently of the values in the report.
+        body += (b'test "$1" = --version\ntest "$(nproc)" = 2\n'
+                 b"if ip route | grep -q default; then exit 1; fi\n"
+                 b"xrandr | grep -q 'current 1024 x 768'\n")
+    body += (b"printf 'C4 sample\\n' > /tmp/c4-live-example.txt\n"
+             b"cat /tmp/c4-live-example.txt\ncp /tmp/c4-live-example.txt /tmp/c4-live-copy.txt\n")
+    if managed:
+        body += (b"for n in {1..30}; do test -f /tmp/c4-input.txt && break; sleep 1; done\n"
+                 b"grep -qx 'C4 keyboard' /tmp/c4-input.txt && touch /tmp/c4-same-guest.txt\n")
+    body += b"sleep 12\n"
     find("#file").set_input_files({"name": "example.sh", "mimeType": "application/octet-stream", "buffer": body})
+    expect(find("#filename")).to_have_text("example.sh")
     capture("live-launch")
     find("#start").click()
     expect(find("#paste")).to_be_enabled(timeout=120000)
@@ -355,6 +378,14 @@ def exercise_cape_live(page, environment, capture=lambda name: None):
     capture("live-session")
     find('[data-source="file"]').click()
     expect(find("#events")).to_contain_text("c4-live-copy.txt")
+    if managed:
+        find("#display canvas").click(position={"x": 155, "y": 118})
+        find("#paste").click()
+        find("#text").fill("echo 'C4 keyboard' > /tmp/c4-input.txt")
+        find("#text-panel button").click()
+        expect(find("#paste")).to_be_enabled(timeout=10000)
+        page.keyboard.press("Enter")
+        expect(find("#events")).to_contain_text("c4-same-guest.txt", timeout=25000)
     find("#timeline").evaluate("bar => { bar.value = 1; bar.dispatchEvent(new Event('input')) }")
     expect(find("#paste")).to_be_disabled()
     find("#latest").click()
@@ -370,6 +401,15 @@ def exercise_cape_live(page, environment, capture=lambda name: None):
     assert report["sha256"] == sha256(body).hexdigest()
     assert report["count"] == len(report["events"]) > 0
     assert report["findings"]["task_id"] == report["cape"]["task_id"]
+    if managed:
+        assert "c4-same-guest.txt" in json.dumps(report["events"])
+        for name, value in requested.items():
+            assert report["settings"][name] == value
+        find('[data-tab="Run settings"]').click()
+        expect(find(".cape-body")).to_contain_text("Offline")
+        expect(find(".cape-body")).to_contain_text("--version")
+        expect(find(".cape-body")).to_contain_text("1024 × 768")
+        find('[data-tab="Overview"]').click()
     assert report["status"] == "completed"
     capture("live-report")
     print("Verified CAPEv2 desktop, live file events, timeline, reconnect and final export")

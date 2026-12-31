@@ -2,19 +2,19 @@
 
 C4 Sandbox opens a disposable desktop in the browser. Choose Debian 13 or Ubuntu 24.04 LTS, interact with the guest and review process activity, file operations and network attempts. Both shipped Linux profiles allow public HTTP, HTTPS and DNS. A file running inside the guest can send data to public sites.
 
-**Interactive** is the default engine. **[CAPEv2](docs/capev2.md)** opens existing reports and can submit files to a private CAPEv2 server. On [live Linux environments](docs/capev2.md#live-linux-sessions), you can control the CAPE guest, follow its activity and review the verified report in one session. Both engines use the same OIDC sign-in, private history, process tree and event table. The example configuration enables local report imports only.
+**Interactive** is the default engine. Choose **[CAPEv2](docs/capev2.md) → Run a file** to send a binary and its settings to a disposable CAPE worker on the same host. **Run settings** selects the package, argument preset, time limit, connectivity and virtual hardware. **Start live analysis** opens the guest while CAPE records activity. Review the verified report and the settings from the same workspace. C4 can also [import a report](docs/capev2.md#open-a-report) or connect to a [private CAPEv2 server](docs/capev2.md#connect-a-private-service).
 
 One controller holds the queue and private reports. An experimental Windows Server 2025 EC2 pool is disabled by default. Use benign inputs while evaluating the service. C4 does not offer URL submission or public sharing.
 
 ![C4 Sandbox showing the Ubuntu desktop, event table and process tree for a harmless Bash example](docs/session.png)
 
-[New analysis](docs/launch.png) · [Advanced settings](docs/advanced.png) · [Process details](docs/process.png) · [More Info](docs/inspection.png) · [Live CAPEv2](docs/cape-live.png) · [CAPEv2 report](docs/cape.png)
+[New analysis](docs/launch.png) · [Advanced settings](docs/advanced.png) · [Process details](docs/process.png) · [More Info](docs/inspection.png) · [CAPEv2 settings](docs/cape-settings.png) · [Live CAPEv2](docs/cape-managed.png) · [CAPEv2 report](docs/cape.png)
 
 [Install](#standalone-installation) · [Set up OIDC](#oidc-single-sign-on) · [Configure environments](#configuring-the-runtime) · [Run tests](#development-and-verification)
 
 ## Try the example
 
-To explore a report without running a guest, choose **New task → CAPEv2 → Open example**. The synthetic report includes a process tree, registry activity, files, DNS and HTTP. For a live CAPEv2 guest, look for **Live desktop** in the private server's environment picker.
+To explore a report without running a guest, choose **New task → CAPEv2 → Open an existing report → Open example**. The synthetic report includes a process tree, registry activity, files, DNS and HTTP. For a [live Linux analysis](docs/capev2.md#live-linux-sessions), use a harmless test program or script.
 
 1. Open your sandbox and sign in through your identity provider. In **New analysis**, choose a Linux environment and check its Internet policy. Open **Advanced** to set CPU, memory, resolution and session length. Choose **Run example**. The script writes a text file, copies it and tries a loopback connection.
 2. Click inside the desktop, type `touch keyboard.txt` and press Enter. Below the desktop, select **Files** and search for `keyboard.txt`. Expand the row to read the raw system call and its result.
@@ -38,7 +38,7 @@ Reloading reconnects to an active task. Closing the tab or signing out leaves th
 
 ## Standalone installation
 
-For the default Linux profiles, use a dedicated x86-64 Linux host with KVM, Python 3.11 or newer, Docker Engine, Buildx and Compose v2. Allow space for two guest builds and enough memory for both workers plus the controller and host. Image builds need access to the distribution and package registries. Run the following commands from a clean checkout.
+For the default catalog, use a dedicated x86-64 Linux host with KVM, TUN/TAP, nftables, Python 3.11 or newer, Docker Engine, Buildx and Compose v2. Budget for two 3 GiB Interactive workers, one 5 GiB CAPEv2 worker, the controller and the host. Image builds need GitHub, distribution and package registry access. The CAPEv2 build fetches an exact source revision. It needs no external CAPE credentials. Run the following commands from a clean checkout.
 
 ```sh
 git clone https://github.com/Blueteam-au/C4-Sandbox.git
@@ -64,13 +64,14 @@ NGINX authenticates the workspace, API and desktop WebSocket through OAuth2 Prox
 
 ### Network and startup
 
-For web access, put the public IPv4 addresses of your gateway and protected services in `C4_DENY_IPS`, separated by spaces. In `environments.json`, replace the example blocked hostnames with your own, including the sandbox and identity provider. Add protected IPv4 ranges to `web.blocked_cidrs`. To omit guest Internet access, set the network of each enabled profile to `offline`. See [runtime settings](#configuring-the-runtime).
+For web access, put the public IPv4 addresses of your gateway and protected services in `C4_DENY_IPS`, separated by spaces. In `environments.json`, replace the example blocked hostnames with your own, including the sandbox and identity provider. Add protected IPv4 ranges to `web.blocked_cidrs`. To omit guest Internet access, set the network of each enabled profile to `offline` and use `"network": ["offline"]` in the managed CAPEv2 environments. See [runtime settings](#configuring-the-runtime).
 
 Run the following for the default Linux installation. To keep the catalog outside your checkout, first [select its location](#configuring-the-runtime). The generator selects the Compose files for each enabled pool and its network policy.
 
 ```sh
 set -eu
 test -c /dev/kvm
+test -c /dev/net/tun  # When using managed CAPEv2.
 test -s proxy/private.key
 test -s proxy/certificate.pem
 python3 src/environments.py > .runtime.env
@@ -111,7 +112,7 @@ Configuration is read at startup. Drain jobs and export reports before switching
 | `hardware` | Approved vCPU counts, memory in MiB, desktop sizes and durations in seconds. The first entry in each list is the default. Each Windows hardware group has one CPU and memory choice matching the EC2 type. |
 | `linux` | Number of workers, per-worker CPU and memory limits, scratch space, boot deadline, modes, hostname, locale, time zone, virtual LAN, packages, modules and image definitions. |
 | `windows` | Number of concurrent desktops, region, dedicated VPC range, collector port, boot deadline, AMI selection, EC2 instance type and root disk size. |
-| [`cape`](docs/capev2.md#configuration) | Report workers, optional private API, named server environments, analysis times, polling interval, tracking deadline and report size limit. |
+| [`cape`](docs/capev2.md#configuration) | Managed Linux workers, pinned CAPEv2 revision, run settings, deadlines, report size and optional private API. |
 | `web` | Public TCP ports, DNS resolvers, extra blocked names and IPv4 ranges, and a Linux namespace connection rate limit. |
 | `limits` | Upload, queue, event and report limits. Timeout and retention values are in seconds. |
 
@@ -128,7 +129,7 @@ To add an offline option, append this entry to `profiles`. It shares the same Li
 }
 ```
 
-Set every Linux profile to `offline` to omit the egress service entirely. Each offline Linux VM has no virtual NIC even in a mixed pool. Set a pool's `workers` to zero to omit its services and hide its profiles. To use only Windows, also set `default_profile` to an enabled Windows ID.
+For an offline-only deployment, set every Linux profile to `offline` and remove `web` from each managed environment's `run.network` list. This omits the Interactive egress service. Offline Interactive VMs have no NIC. Offline managed CAPEv2 guests have only a private control link to their worker. Set a pool's `workers` to zero to omit its services and hide its profiles. To use only Windows, remove the managed CAPEv2 configuration and set `default_profile` to an enabled Windows ID.
 
 For another Debian-family release, add a digest-pinned base, expected OS ID and version, distribution kernel package and any matching module package prefixes to `linux.images`. Reference the image from a profile. The builder verifies the release and extracts the image's own kernel. Test that its packages, input drivers and display modes work before adding it to a shared deployment. A new OS family requires a compatible worker and collector.
 
@@ -136,11 +137,11 @@ For another Debian-family release, add a digest-pinned base, expected OS ID and 
 
 | Resource | Behaviour |
 | --- | --- |
-| Workers | Two Linux workers with 1 vCPU and 1,536 MiB per guest by default. Windows starts with no workers. One CAPEv2 worker handles local JSON imports. |
+| Workers | Two Linux workers with 1 vCPU and 1,536 MiB per guest by default. Windows starts with no workers. One CAPEv2 worker runs one managed Linux guest or handles one JSON import at a time. |
 | Operator | One queued, starting or running session per identity. Other submissions from that identity return HTTP 409. |
 | Upload | Up to 8 MiB each. Four uploads may be in progress, with a 30-second read deadline. |
 | Queue | FIFO within each pool. Up to 32 waiting jobs and 64 MiB of pending file data across all pools. Excess requests receive HTTP 429. A waiting job expires after 10 minutes. |
-| Desktop | Boot deadlines are 90 seconds for Linux and 600 seconds for Windows. The selected 2, 5 or 10 minutes start at desktop readiness. |
+| Interactive desktop | Boot deadlines are 90 seconds for Linux and 600 seconds for Windows. The selected 2, 5 or 10 minutes start at desktop readiness. |
 | Events | The first 2,048 matching events are retained, with a truncation flag. The tree displays up to 256 PIDs. |
 | Reports | Only the submitting operator can access their reports. Finished jobs expire after 30 minutes or eviction from the newest 64 across the service. Restarting the web service clears all jobs and reports. |
 
@@ -159,8 +160,9 @@ Interactive reports include the filename, size, SHA-256, profile, image key, con
 
 ## Isolation and limitations
 
-- Separate Unix sockets dispatch Linux and Windows jobs. Linux workers drop all capabilities and add only the KVM device. A Linux guest has no persistent disk, host shares or cloud credentials. It runs the analyst session as an unprivileged user. Each job discards the VM and temporary staging area.
-- For web-enabled Linux profiles, a dedicated container installs a default-deny nftables policy in the workers' network namespace. A worker checks the namespace identity and configuration revision before starting a web guest. Web profiles use IPv4, defaulting to TCP 80 and 443 plus UDP and TCP 53 to the configured resolvers. The policy blocks non-public ranges, metadata, gateway addresses and configured exclusions. Blocked hostnames resolve during service startup. Reconfigure after changes to protected addresses or DNS. Rate limits apply across the Linux namespace.
+- Separate Unix sockets dispatch Interactive Linux, Windows and CAPEv2 jobs. In Interactive mode, Linux workers drop all capabilities and add only the KVM device. A Linux guest has no persistent disk, host shares or cloud credentials. It runs the analyst session as an unprivileged user. Each job discards the VM and temporary staging area.
+- Managed CAPEv2 uses a private control tap in a dedicated worker network namespace. The worker installs nftables before permanently dropping bootstrap capabilities. Its agent runs as root inside the disposable guest. See [isolation and lifetime](docs/capev2.md#isolation-and-lifetime).
+- For web-enabled Interactive Linux profiles, a dedicated container installs a default-deny nftables policy in the workers' network namespace. A worker checks the namespace identity and configuration revision before starting a web guest. Web profiles use IPv4, defaulting to TCP 80 and 443 plus UDP and TCP 53 to the configured resolvers. The policy blocks non-public ranges, metadata, gateway addresses and configured exclusions. Blocked hostnames resolve during service startup. Reconfigure after changes to protected addresses or DNS. Rate limits apply across the Linux namespace.
 - Windows guests use a separate IPv4 VPC with its resolver disabled, a private subnet, controller-only inbound rules and no public IP, instance role or SSH key. The controller initiates the private TLS and RDP connections. One-time credentials travel over the pinned TLS stream. The display container has no external network and no AWS identity. RDP uses certificate pinning and network-level authentication. The subnet ACL denies private ranges and gateway addresses. The guest firewall also applies the configured exclusions.
 - Web access is a destination and port policy. There is no TLS inspection or guarantee that traffic on a web port is HTTP. Public sites may receive uploaded content. Use an offline profile for files that must remain isolated.
 - Treat the guest, serial data and desktop as untrusted. This pilot shares a host kernel and KVM across workers. Use controlled, benign inputs while evaluating it. Review containment, OS and hypervisor updates, host access, data handling and incident response before considering hostile files or wider access.
@@ -178,8 +180,8 @@ C4_ENVIRONMENTS_FILE=tests/fixtures/runtime.json PYTHONPATH=src python -m unitte
 node --test tests/*.test.mjs
 ```
 
-For a live operator test on your own deployment, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Run `python tests/browser_smoke.py --origin https://sandbox.example.org` with your hostname. Sign in with an idle test account. This uses one worker at a time and checks both Linux desktops, saved choices, the timeline, process tree, reload, exports, mobile layout and sign-out. Add `--check-web` to request `example.com` over HTTP and HTTPS from both guests. Use `--cape-only` to exercise the synthetic CAPEv2 import without starting a guest or submitting a file to a remote server. Use `--cape-live ENVIRONMENT_ID` to send one harmless file to a configured live Linux profile and verify its desktop, activity and final report.
+For a live operator test on your own deployment, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Run `python tests/browser_smoke.py --origin https://sandbox.example.org` with your hostname. Sign in with an idle test account. This uses one worker at a time and checks both Linux desktops, saved choices, the timeline, process tree, reload, exports, mobile layout and sign-out. Add `--check-web` to request `example.com` over HTTP and HTTPS from both guests. Use `--cape-only` to exercise the synthetic CAPEv2 import without starting a guest or submitting a file to a remote server. Use `--cape-live cape-debian` with the example catalog to submit a harmless offline script, send keyboard input, reconnect and verify the settings and report. See the [test requirements](docs/capev2.md#verification-status) before using a customized profile.
 
 ## License
 
-C4 Sandbox is available under the [MIT License](LICENSE). The optional CAPEv2 patch, CAPE-loaded auxiliary and handler check use [GPL version 3](cape_host/README.md#source-and-licence). Debian, Ubuntu, Linux, QEMU, [noVNC](https://github.com/novnc/noVNC), FreeRDP, TigerVNC, Roboto, NGINX, OAuth2 Proxy and other dependencies retain their respective licenses. The build fetches these components separately and serves the Roboto web font with its SIL Open Font License under `/static/roboto/`. Windows Server is separately licensed and is not distributed by this repository.
+C4 Sandbox is available under the [MIT License](LICENSE). The CAPEv2 patches, CAPE-loaded modules, submission helper and handler check use [GPL version 3](cape_host/README.md#source-and-licence). Debian, Ubuntu, Linux, QEMU, [noVNC](https://github.com/novnc/noVNC), FreeRDP, TigerVNC, Roboto, NGINX, OAuth2 Proxy and other dependencies retain their respective licenses. The build fetches these components separately and serves the Roboto web font with its SIL Open Font License under `/static/roboto/`. Windows Server is separately licensed and is not distributed by this repository.

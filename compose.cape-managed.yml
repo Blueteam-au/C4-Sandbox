@@ -1,0 +1,23 @@
+# Only the worker bootstrap may configure its own network namespace.
+services:
+  cape:
+    build:
+      target: cape-managed
+      args:
+        CAPE_REVISION: ${CAPE_REVISION:?}
+    network_mode: bridge
+    devices: ["/dev/kvm:/dev/kvm:rw", "/dev/net/tun:/dev/net/tun:rw"]
+    group_add: ["${KVM_GID:?}"]
+    cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP]
+    environment:
+      C4_EXPECTED_REVISION: ${CONFIG_REVISION:?}
+      C4_DENY_IPS: "${C4_DENY_IPS:-}"
+      C4_GUEST_NAMESPACE: "1"
+    volumes: ["./boot:/app/boot:ro"]
+    tmpfs:
+      - "/work:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700,size=${CAPE_SCRATCH_MIB:?}m"
+      - "/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777"
+    pids_limit: 192
+    cpus: ${CAPE_WORKER_CPUS:?}
+    mem_limit: ${CAPE_WORKER_MEMORY_MIB:?}m
+    memswap_limit: ${CAPE_WORKER_MEMORY_MIB:?}m

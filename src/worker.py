@@ -49,15 +49,23 @@ def stage(directory, profile, mode, body):
     return archive
 
 
-def command(directory, archive, profile, settings):
+def command(directory, archive, profile, settings, *, control=None, capture=None):
     width, height = settings.resolution.split("x")
     linux = CONFIG["linux"]
-    network = "none"
+    network = ["-nic", "none"]
     params = [f"C4_DISPLAY={settings.resolution}", f"C4_HOST={linux['hostname']}",
               f"C4_LANG={linux['locale']}", f"C4_NETWORK={profile.network}"]
+    if control:
+        params.append(f"C4_CONTROL={control[2]}/{control.prefixlen}")
+        network = ["-netdev", "tap,id=control,ifname=c4ctl,script=no,downscript=no",
+                   "-device", "virtio-net-pci,netdev=control"]
     if profile.network == "web":
         lan = IPv4Network(linux["guest_cidr"])
-        network = f"user,model=virtio-net-pci,net={lan},ipv6=off"
+        if control:
+            network.extend(["-netdev", f"user,id=web,net={lan},ipv6=off", "-device", "virtio-net-pci,netdev=web",
+                            "-object", f"filter-dump,id=pcap,netdev=web,file={capture}"])
+        else:
+            network = ["-nic", f"user,model=virtio-net-pci,net={lan},ipv6=off"]
         params.extend([f"C4_ADDRESS={lan[15]}/{lan.prefixlen}", f"C4_GATEWAY={lan[2]}",
                        "C4_DNS=" + ",".join(CONFIG["web"]["dns"])])
     return [
@@ -65,9 +73,10 @@ def command(directory, archive, profile, settings):
         "-machine", "pc,accel=kvm", "-cpu", "host", "-m", str(settings.memory_mib),
         "-smp", str(settings.vcpus),
         "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
-        "-nic", network, "-monitor", "none", "-serial", "stdio", "-serial", "null",
+        *network, "-monitor", "none", "-serial", "null" if control else "stdio",
+        "-serial", "stdio" if control else "null",
         "-device", f"VGA,xres={width},yres={height}", "-display", "none", "-vnc", f"unix:{directory}/display",
-        "-kernel", f"boot/{profile.image}/kernel", "-initrd", str(archive),
+        "-kernel", f"{'/app/' if control else ''}boot/{profile.image}/kernel", "-initrd", str(archive),
         "-append", "console=ttyS1,115200 quiet panic=1 rdinit=/init " + " ".join(params),
     ]
 

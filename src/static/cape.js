@@ -1,5 +1,6 @@
 import {follow} from "./analysis.js";
-import {button, clock, copy, el, icon, node} from "./ui.js";
+import {button, clock, copy, dialog, el, icon, node} from "./ui.js";
+import {format} from "./machine.js";
 import {kinds} from "./trace.js";
 
 const phases = {
@@ -15,19 +16,81 @@ export const importing = () => selected && mode() === "cape-import";
 export const environment = () => environments.find(item => item.id === el("cape-profile").value);
 export const viewing = job => job?.status === "running" && job.cape?.phase === "running" && job.cape.live === "connected";
 export const remoteNotice = "Stopping tracking in C4 does not cancel an accepted CAPEv2 task. Check the private server before submitting again.";
+const drafts = new Map();
+export const settings = () => drafts.get(environment()?.id);
+const fields = {
+  package: "Analysis package", arguments: "Arguments", duration: "Time limit", enforce_timeout: "Run for full duration",
+  network: "Network", route: "Network route", vcpus: "Processors", memory_mib: "Memory",
+  resolution: "Resolution", priority: "Task priority", memory: "Capture memory dump", procdump: "Process dumps"
+};
+function display(key, value) {
+  if (format[key]) return format[key](value);
+  if (key === "network") return value === "web" ? "Public web + DNS" : "Offline";
+  if (key === "package") return ({auto: "Auto-detect", bash: "Bash", python: "Python",
+    generic: "Generic executable"})[value] || value;
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return String(value) || "None";
+}
+
+export function describe(values) {
+  return Object.fromEntries(Object.entries(values || {}).map(([key, value]) => [fields[key], display(key, value)]));
+}
+
+function edit(values) {
+  const item = environment();
+  el("cape-settings-title").textContent = item.label;
+  el("cape-settings-note").textContent = item.managed ?
+    "Each run starts a fresh guest. Public web access allows the file to send data to external sites." :
+    "The private CAPEv2 server controls guest hardware and any settings omitted here.";
+  const children = [];
+  for (const [key, title] of Object.entries(fields)) {
+    const options = item.choices[key];
+    if (!options) continue;
+    const label = node("label", title), select = node("select");
+    select.name = key;
+    select.replaceChildren(...options.map(v => new Option(display(key, v), String(v))));
+    select.selectedIndex = values ? options.indexOf(values[key]) : 0;
+    select.disabled = options.length === 1;
+    label.append(select);
+    children.push(label);
+  }
+  el("cape-fields").replaceChildren(...children);
+}
+
+el("cape-advanced").onclick = () => {
+  edit(settings());
+  dialog("cape-settings", "CAPEv2 run settings");
+  el("cape-fields").querySelector("select:enabled")?.focus();
+};
+el("cape-cancel").onclick = () => el("drawer").close();
+el("cape-defaults").onclick = () => edit(null);
 
 export function configure(config, change) {
   environments = config?.environments || [];
   el("engines").hidden = el("cape-help").hidden = !config;
-  el("cape-action").value = "cape-import";
+  if (!el("cape-settings-panel").hidden) el("drawer").close();
+  drafts.clear();
+  for (const item of environments) {
+    drafts.set(item.id, Object.fromEntries(Object.entries(item.choices).map(([k, v]) => [k, v[0]])));
+  }
+  el("cape-action").value = environments.length ? "cape-submit" : "cape-import";
   el("cape-profile").replaceChildren(...environments.map(item => new Option(
-    [item.label, item.platform, item.live && "Live desktop", clock(item.analysis_seconds)].filter(Boolean).join(" · "), item.id)));
+    [item.label, item.live && !item.managed && "Live desktop"].filter(Boolean).join(" · "), item.id)));
   el("cape-action").querySelector('[value="cape-submit"]').disabled = !environments.length;
-  el("interactive-engine").onclick = () => switchTo(false);
-  el("cape-engine").onclick = () => switchTo(true);
-  el("cape-action").onchange = el("cape-profile").onchange = () => switchTo(true);
-  function switchTo(value) {
-    if (value !== selected) el("cape-action").value = "cape-import";
+  el("interactive-engine").onclick = () => switchTo(false, !importing());
+  el("cape-engine").onclick = () => switchTo(true, selected || mode() === "cape-submit");
+  el("cape-action").onchange = () => switchTo(true);
+  el("cape-profile").onchange = () => switchTo(true, true);
+  el("cape-settings-panel").onsubmit = event => {
+    event.preventDefault();
+    const item = environment();
+    for (const select of el("cape-fields").querySelectorAll("select")) {
+      settings()[select.name] = item.choices[select.name][select.selectedIndex];
+    }
+    el("drawer").close();
+    switchTo(true, true);
+  };
+  function switchTo(value, preserveFile = false) {
     selected = value;
     const submit = selected && !importing();
     el("interactive-engine").setAttribute("aria-pressed", !selected);
@@ -41,13 +104,23 @@ export function configure(config, change) {
     el("file").accept = importing() ? ".json,application/json" : "";
     el("demo").hidden = el("launch").querySelector(".or").hidden = submit;
     const live = submit && environment()?.live;
+    if (submit) {
+      const values = settings();
+      const summary = ["package", "arguments", "duration", "network", "route", "vcpus", "memory_mib", "resolution"]
+        .filter(k => values[k]).map(k => display(k, values[k]));
+      if (values.procdump || values.memory) summary.push("Memory capture");
+      if (values.enforce_timeout === false) summary.push("Allow early finish");
+      el("cape-summary").textContent = summary.join(" · ");
+      el("cape-advanced").classList.toggle("custom", Object.entries(values).some(([k, v]) => environment().choices[k][0] !== v));
+    }
     el("start").querySelector("span").textContent = live ? "Start live analysis" : !selected ? "Start analysis" :
       submit ? "Submit to private CAPEv2" : "Open report";
-    el("cape-policy").textContent = live ?
+    el("cape-policy").textContent = submit && environment().managed ?
+      "C4 starts a fresh guest. Use the live desktop while CAPEv2 collects activity, then review the verified report." : live ?
       "Use the live desktop and watch activity as it happens. The verified report replaces this preview. The private server controls network access and retention." : submit ?
       "The private server will run this file using its own network and retention policies. Results appear after processing." :
       "Open an uncompressed report.json from a file analysis. C4 imports the evidence without running or forwarding the sample.";
-    change();
+    change(preserveFile);
   }
   switchTo(false);
 }
@@ -73,31 +146,33 @@ export function metadata(job, pendingFile) {
   const finding = job?.findings;
   const id = job?.cape.task_id;
   const live = viewing(job);
+  const managed = job ? job.cape.managed : !local && environment()?.managed;
+  const values = job ? job.settings : settings();
   el("strip").textContent = live ? (job.telemetry.gap ? "Live · Capture gap" : "Live · Activity preview") :
     local ? "Imported report" : "Private CAPEv2 analysis";
   el("strip").classList.toggle("live", live);
   if (live) el("screen").setAttribute("aria-label", "Live CAPEv2 desktop");
-  el("network-label").textContent = local ? "No execution" : "Remote";
-  el("network-label").title = local ? "Read an existing JSON report" : "Guest networking is managed by CAPEv2";
+  el("network-label").textContent = local ? "No execution" : managed ? (values.network === "web" ? "Web" : "Offline") : "Remote";
+  el("network-label").title = local ? "Read an existing JSON report" : managed ? display("network", values.network) : "Guest networking is managed by CAPEv2";
   el("guest-name").textContent = live ? job.label : "CAPEv2";
-  el("architecture").textContent = id ? "Task #" + id : "";
+  el("architecture").textContent = managed && job ? job.id.slice(0, 8) : id ? "Task #" + id : "";
   el("name").textContent = job?.name || pendingFile?.name || (local ? "CAPEv2 report" : environment()?.label);
-  el("hash-label").textContent = job ? "SHA-256" : "Source";
-  el("hash").textContent = job ? job.sha256 || "Pending report" : local ? "Report JSON" : "Private server";
+  el("hash-label").textContent = job ? "SHA-256" : local ? "Source" : "Guest";
+  el("hash").textContent = job ? job.sha256 || "Pending report" : local ? "Report JSON" : environment()?.label;
   el("hash").disabled = !job?.sha256;
   el("hash").title = job?.sha256 ? "Copy SHA-256 · " + job.sha256 : "";
   el("date-label").textContent = job ? local ? "Import" : "Sent" : "Limit";
-  el("before-task").textContent = local ? "Report only" : "Server-managed guest";
+  el("before-task").textContent = local ? "Report only" : managed ? "C4 guest" : "Server-managed guest";
   el("cape-signatures-label").textContent = live ? "Events" : "Signatures";
   el("cape-signatures").textContent = live ? job.count : job?.cape.signatures ?? "—";
   el("cape-artifacts").textContent = live ? job.cape.preview_artifacts : job?.cape.artifacts ?? "—";
   el("timer").textContent = live ? clock(job.elapsed_ms / 1000) : finding?.duration_ms != null ? clock(finding.duration_ms / 1000) :
-    !job && !local ? clock(environment().analysis_seconds) : "—";
-  el("timer-label").textContent = live ? "Live elapsed" : finding ? "Reported duration" : job ? "" : local ? "No guest" : "Analysis limit";
+    !local && values ? clock(values.duration) : "—";
+  el("timer-label").textContent = live ? "Live elapsed" : finding ? "Reported duration" : local ? "No guest" : "Analysis limit";
   el("report").hidden = !finding;
-  el("details").disabled = el("name").disabled = !finding;
-  el("stop").querySelector("span").textContent = job?.status === "queued" || local ? "Cancel" : "Stop tracking";
-  el("stop").title = local ? "" : remoteNotice;
+  el("details").disabled = el("name").disabled = !job;
+  el("stop").querySelector("span").textContent = job?.status === "queued" || local ? "Cancel" : managed ? "End analysis" : "Stop tracking";
+  el("stop").title = local || managed ? "" : remoteNotice;
 }
 
 function summaryList(fields) {
@@ -171,6 +246,19 @@ export function reset() {
   el("cape-board").hidden = true;
 }
 
+function runDetails(job) {
+  const grid = node("div", undefined, "cape-overview");
+  const target = node("section"), choices = node("section");
+  target.append(node("h3", "Submission"), summaryList({
+    File: job.name, "SHA-256": job.sha256, Environment: job.label,
+    "C4 session": job.id, "CAPEv2 task": job.cape.task_id, "CAPEv2 revision": job.cape.revision,
+    "Catalog revision": job.config_revision
+  }));
+  choices.append(node("h3", "Requested settings"), summaryList(describe(job.settings)));
+  grid.append(target, choices);
+  return grid;
+}
+
 export function show(job, events) {
   const board = el("cape-board");
   const data = job.findings;
@@ -185,10 +273,10 @@ export function show(job, events) {
     if (!text && job.status === "queued") text = "Queued" + (job.position ? " · #" + job.position : "");
     const msg = node("div", undefined, "cape-progress");
     msg.append(icon(running ? "clock" : "report"),
-      node("h2", (job.cape.task_id ? "CAPEv2 task #" + job.cape.task_id : "CAPEv2") +
+      node("h2", (job.cape.managed ? job.label : job.cape.task_id ? "CAPEv2 task #" + job.cape.task_id : "CAPEv2") +
         (running ? "" : " · " + job.status)),
       node("p", text || (running ? "Preparing analysis…" : "No report was received.")));
-    if (job.mode === "cape-submit" && job.status !== "queued") msg.append(node("small", remoteNotice));
+    if (job.mode === "cape-submit" && !job.cape.managed && job.status !== "queued") msg.append(node("small", remoteNotice));
     board.replaceChildren(msg);
     return;
   }
@@ -196,12 +284,14 @@ export function show(job, events) {
   const top = node("header"), nav = node("div", undefined, "cape-tabs"), body = node("div", undefined, "cape-body");
   const source = data.version === "Synthetic example" ? "Synthetic example" :
     job.mode === "cape-import" ? "Imported JSON" : "Verified task and SHA-256";
-  top.append(icon("report"), node("h2", "CAPEv2 · Task #" + data.task_id), node("span", source));
+  const title = job.cape.managed ? job.label : "Task #" + data.task_id;
+  top.append(icon("report"), node("h2", "CAPEv2 · " + title), node("span", source));
   const sections = {
     Overview: () => overview(data, events, selectTab),
     Signatures: () => signatures(data.signatures),
     Artifacts: () => artifacts(data.artifacts)
   };
+  if (job.settings) sections["Run settings"] = () => runDetails(job);
   function selectTab(name) {
     for (const tab of nav.children) tab.setAttribute("aria-pressed", tab.dataset.tab === name);
     body.replaceChildren(sections[name]());
@@ -210,7 +300,7 @@ export function show(job, events) {
   for (const name of Object.keys(sections)) {
     const tab = button(name, () => selectTab(name), name);
     tab.dataset.tab = name;
-    if (name !== "Overview") tab.append(node("span", String(data[name.toLowerCase()].length)));
+    if (["Signatures", "Artifacts"].includes(name)) tab.append(node("span", String(data[name.toLowerCase()].length)));
     nav.append(tab);
   }
   selectTab("Overview");

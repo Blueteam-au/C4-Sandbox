@@ -1,4 +1,8 @@
-# Live Linux desktops on a CAPEv2 host
+# CAPEv2 worker components
+
+**C4-managed deployments** build these components automatically from the [environment catalog](../docs/capev2.md#configuration). Each worker uses the pinned upstream code, the `c4` machinery plugin, a local task database, the live auxiliary and a Unix socket in the worker. The managed-only patch passes argument presets to generic executables and lets CAPE recognise that the optional routing daemon is absent. C4 configures the control link and firewall before registering a worker. The instructions below apply only to a separate private API.
+
+## External CAPEv2 hosts
 
 Install this optional component on a **private, dedicated CAPE analysis host**. A single CAPE task owns the VM. Its scheduler starts and stops a small companion that reads the task's own files and connects to its local VNC socket. The C4 worker carries both display traffic and selected events over one private TLS connection. The browser uses the existing authenticated C4 session. No second file execution or second guest agent is required.
 
@@ -133,4 +137,6 @@ Remove `live` from the relevant C4 environments and reconfigure. Drain running t
 
 ## Source and licence
 
-The [CAPEv2 result server](https://github.com/kevoreilly/CAPEv2/blob/dadfb44166a7e0b5019dc5df0172a3a517996907/lib/cuckoo/core/resultserver.py) includes code copyright 2010–2015 Cuckoo Foundation. The changes to that file in `resultserver.patch`, the CAPE-loaded auxiliary and the handler check are provided under [GPL version 3](COPYING). The other C4 components retain the [project licence](../LICENSE).
+The [CAPEv2 result server](https://github.com/kevoreilly/CAPEv2/blob/dadfb44166a7e0b5019dc5df0172a3a517996907/lib/cuckoo/core/resultserver.py) includes code copyright 2010–2015 Cuckoo Foundation. The changes to that file in `resultserver.patch`, the C4 machinery and live auxiliary, the submission helper, `managed.patch` and the handler check are provided under [GPL version 3](COPYING). The other C4 components retain the [project licence](../LICENSE).
+
+The managed patch adjusts the [generic Linux package](https://github.com/kevoreilly/CAPEv2/blob/dadfb44166a7e0b5019dc5df0172a3a517996907/analyzer/linux/modules/packages/generic.py) by phdphuc (2018, MIT) and [routing client](https://github.com/kevoreilly/CAPEv2/blob/dadfb44166a7e0b5019dc5df0172a3a517996907/lib/cuckoo/core/rooter.py) by Claudio Guarnieri (2010–2013) and the Cuckoo Foundation (2014–2016). Upstream notices remain in place.

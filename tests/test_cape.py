@@ -228,6 +228,13 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class PrivateAPITests(unittest.IsolatedAsyncioTestCase):
+    async def test_binary_and_options_posted_together(self):
+        await self.request(settings=dict(duration=60, priority=2, package="exe", arguments="--version",
+                                         memory=True, route="none", enforce_timeout=False))
+        self.assertEqual(self.fields, dict(machine="demo", platform="windows", timeout="60", package="exe",
+                                           options="arguments=--version", priority="2", route="none", memory="1",
+                                           enforce_timeout="0"))
+
     async def asyncSetUp(self):
         self.requests = []
         self.statuses = ["pending", "running", "completed", "reported"]
@@ -241,7 +248,7 @@ class PrivateAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(form["file"].file.read(), FILE)
             self.assertEqual(form["machine"], "demo")
             self.assertEqual(form["platform"], "windows")
-            self.assertEqual(form["timeout"], "120")
+            self.fields = {key: value for key, value in form.items() if key != "file"}
             return web.json_response({"error":[], "errors":[], "data":{"task_ids":self.ids}})
 
         async def status(request):
@@ -262,11 +269,11 @@ class PrivateAPITests(unittest.IsolatedAsyncioTestCase):
         await self.server.start_server()
         self.addAsyncCleanup(self.server.close)
 
-    async def request(self):
+    async def request(self, **extra):
         # Bypass the production endpoint setting only inside this loopback fixture.
         with patch.dict(CAPE, api_url=str(self.server.make_url("/apiv2")), poll_seconds=0, report_mib=1):
             async with ClientSession() as client:
-                env = CAPE["environments"][0] | dict(machine="demo", platform="windows")
+                env = CAPE["environments"][0] | dict(machine="demo", platform="windows") | extra
                 return await analyse(client, "private-original.txt", FILE, env, self.progress)
 
     async def progress(self, task, phase):
@@ -275,6 +282,7 @@ class PrivateAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_submit_once_and_wait_for_reporting(self):
         result = await self.request()
+        self.assertEqual(self.fields, {"machine": "demo", "platform": "windows", "timeout": "120"})
         self.assertEqual(result["task_id"], 42)
         self.assertTrue(result["has_errors"])
         self.assertEqual(self.requests, [("POST", "/apiv2/tasks/create/file/")] +
@@ -307,6 +315,37 @@ class ServiceTests(AioHTTPTestCase):
         self.addCleanup(config.stop)
         self.service = Service(ORIGIN, cape=True)
         return self.service.app()
+
+    async def test_settings_survive_browser_broker_and_worker(self):
+        run = dict(duration=[120, 60], package=["auto", "bash"], enforce_timeout=[True, False],
+                   arguments=["", "--version"], priority=[1, 2], memory=[False, True], route=["none"])
+        entry = CAPE["environments"][0] | dict(run=run)
+        with patch.dict(CAPE, api_url=ENDPOINT, environments=[entry]):
+            endpoint = "/api/sessions"
+            data = await (await self.client.get(endpoint, headers=ALICE)).json()
+            self.assertEqual(data["cape"]["environments"][0]["choices"], run)
+            path = endpoint + "?name=demo.bin&mode=cape-submit&profile=default"
+            headers = ALICE | {"X-C4-Environment": REVISION}
+            key = "X-C4-CAPE-Settings"
+            for bad in ('null', '[]', '{"duration": "60"}', '{"duration": 60, "duration": 60}',
+                        '{"priority": true}', '{"machine":"other"}', '{"route":"internet"}',
+                        '{"package":"unknown"}', '{"options":"raw"}', '{"memory":1}', '{"vcpus":2}'):
+                with self.subTest(bad=bad):
+                    result = await self.client.post(path, headers=headers | {key: bad}, data=FILE)
+                    self.assertEqual(result.status, 400)
+            for mode in ("inspect", "cape-import"):
+                result = await self.client.post(endpoint + "?name=x&mode=" + mode,
+                                                headers=headers | {key: "{}"}, data=FILE)
+                self.assertEqual(result.status, 400)
+            chosen = {name: choices[-1] for name, choices in run.items()}
+            result = await self.client.post(path, headers=headers | {key: json.dumps(chosen)}, data=FILE)
+            self.assertEqual(result.status, 201)
+            self.assertEqual((await result.json())["settings"], chosen)
+            job = self.service.pool.claim(monotonic(), "cape")
+            encoded = encode_job(job)
+            self.assertEqual(decode_request(encoded), ("demo.bin", entry | {"settings": chosen}, FILE))
+            with self.assertRaises(ValueError):
+                decode_request(encoded.replace(b'--version', b'not-allowed'))
 
     async def test_report_import_through_broker_and_owner_scoped_export(self):
         broker = web.Application()

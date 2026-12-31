@@ -11,8 +11,9 @@ from time import monotonic
 
 from aiohttp import web, WSMsgType
 
+from catalog import unique_fields
 from environments import (CAPE, CAPE_MODES, CONFIG, DEFAULT_PROFILE, LIMITS, MAX_FILE,
-                          PROFILES, REVISION, SETTING_KEYS, cape_environment, encode_job)
+                          PROFILES, REVISION, SETTING_KEYS, cape_choices, cape_environment, encode_job)
 from jobs import Pool, Rejected
 
 STATIC = Path(__file__).parent / "static"
@@ -186,13 +187,25 @@ class Service:
             if len(query) != len(set(query)) or set(query).difference({"name", "mode", "profile", *SETTING_KEYS}):
                 raise web.HTTPBadRequest(text="Unsupported or duplicate submission option.")
             mode = query.get("mode", "")
+            options = request.headers.getall("X-C4-CAPE-Settings", [])
+            if options:
+                try:
+                    if mode != "cape-submit" or len(options) != 1 or len(options[0]) > 1024:
+                        raise ValueError
+                    chosen = json.loads(options[0], object_pairs_hook=unique_fields)
+                    if not isinstance(chosen, dict):
+                        raise ValueError
+                except (ValueError, RecursionError):
+                    raise web.HTTPBadRequest(text="Invalid CAPEv2 run settings.") from None
+            else:
+                chosen = None
             values = {name: query[name] for name in SETTING_KEYS if name in query}
             if mode in CAPE_MODES:
                 profile_id = query.get("profile")
                 if "cape" not in self.sockets or values:
                     raise web.HTTPBadRequest(text="Select an available CAPEv2 option.")
                 try:
-                    cape_environment(mode, profile_id)
+                    cape_environment(mode, profile_id, chosen)
                 except ValueError as error:
                     raise web.HTTPBadRequest(text=str(error)) from None
             else:
@@ -212,7 +225,8 @@ class Service:
             if len(sample) > MAX_FILE:
                 raise web.HTTPRequestEntityTooLarge(max_size=MAX_FILE, actual_size=len(sample))
             try:
-                job = self.pool.submit(owner, query.get("name", ""), mode, sample, monotonic(), profile_id, **values)
+                job = self.pool.submit(owner, query.get("name", ""), mode, sample, monotonic(), profile_id,
+                                       cape_settings=chosen, **values)
             except Rejected as error:
                 return web.Response(text=str(error), status=error.status)
             return web.json_response(job.summary(monotonic()), status=201)
@@ -226,8 +240,9 @@ class Service:
         if "cape" in self.sockets:
             cape = {"environments": [
                 {key: entry[key] for key in ("id", "label", "platform", "analysis_seconds", "live") if key in entry}
+                | {"choices": cape_choices(entry), "managed": "managed" in CAPE}
                 for entry in CAPE["environments"]
-            ] if CAPE["api_url"] else []}
+            ] if CAPE["api_url"] or "managed" in CAPE else []}
         return web.json_response(dict(
             cape=cape,
             pools=pools, profiles=[p.describe() for p in PROFILES.values() if p.pool in self.sockets],

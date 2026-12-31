@@ -43,7 +43,7 @@ class ComposeTests(unittest.TestCase):
             self.assertIn('proxy_set_header Authorization "";', block)
             self.assertIn('proxy_set_header Cookie "";', block)
 
-    def test_only_proxy_publishes_and_only_linux_worker_uses_kvm(self):
+    def test_only_proxy_publishes_and_interactive_linux_worker_uses_kvm(self):
         stack = compose("compose.yml")
         services = stack["services"]
         self.assertEqual({name for name, service in services.items() if service.get("ports")}, {"proxy"})

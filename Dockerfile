@@ -34,6 +34,43 @@ COPY --chmod=0644 src/catalog.py src/environments.py src/cape_report.py src/cape
 USER 10001:10001
 CMD ["python3", "cape_worker.py"]
 
+# Build only for C4-hosted Linux submissions. Keep compilers and Git out of the worker.
+FROM ${BASE} AS cape-build
+RUN apt-get update -qq && apt-get install -y --no-install-recommends git ca-certificates python3 build-essential \
+    libfuzzy-dev libmagic1 libpq-dev pkg-config cpio
+WORKDIR /opt/CAPEv2
+ADD --checksum=sha256:db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66 https://files.pythonhosted.org/packages/82/2e/71128f4d8235d7d82560f0c9ab305f26880a2122e4402f464dff7aae14f1/uv-0.14.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl /tmp/uv.zip
+RUN python3 -m zipfile -e /tmp/uv.zip /tmp/uv && install /tmp/uv/*.data/scripts/uv /usr/local/bin/uv
+ARG CAPE_REVISION
+RUN test "${#CAPE_REVISION}" = 40 && git init -q && git fetch -q --depth 1 https://github.com/kevoreilly/CAPEv2.git "${CAPE_REVISION}" \
+    && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "${CAPE_REVISION}" \
+    && printf '%s' "${CAPE_REVISION}" > .c4-revision && rm -rf .git
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_NO_CACHE=1 UV_CONCURRENT_BUILDS=1
+RUN uv sync --frozen --no-dev --no-install-project
+COPY cape_host/resultserver.patch /tmp/resultserver.patch
+RUN git apply /tmp/resultserver.patch && mkdir -p data/feeds \
+    && for dir in log storage; do rm -rf "$dir" && ln -s "/work/$dir" "$dir"; done \
+    && cd agent && printf 'agent.py\n' | cpio -o --quiet -H newc --owner=0:0 > /opt/agent.cpio
+COPY --chmod=0644 cape_host/c4live.py modules/auxiliary/c4live.py
+COPY --chmod=0644 cape_host/c4.py modules/machinery/c4.py
+COPY --chmod=0644 cape_host/submit.py c4_submit.py
+COPY --chmod=0644 cape_host/managed/*.conf conf/
+COPY cape_host/managed.patch /tmp/managed.patch
+RUN git apply /tmp/managed.patch
+
+FROM runtime AS cape-managed
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    python3-dpkt ca-certificates nftables iproute2 util-linux libmagic1 libfuzzy2 libpq5 qemu-system-x86 \
+    seabios file libglib2.0-0t64 tshark \
+    && rm -rf /var/lib/apt/lists/* && groupadd -g 10001 cape && useradd -u 10001 -g cape -d /work cape
+COPY --from=cape-build /opt/ /opt/
+COPY --chmod=0644 src/catalog.py src/environments.py src/cape_report.py src/cape_live.py src/cape_worker.py \
+    src/egress.py src/cape_managed.py src/cape_network.py src/worker.py ./
+COPY --chmod=0644 cape_host/__init__.py cape_host/evidence.py cape_host/server.py ./cape_host/
+RUN chmod 0755 /app/cape_host && ln -s /work/index_memory.yarc /opt/CAPEv2/data/yara/index_memory.yarc \
+    && setpriv --reuid=10001 --regid=10001 --clear-groups python3 -c "import cape_host.server"
+CMD ["python3", "cape_network.py"]
+
 FROM runtime AS egress
 RUN apt-get update -qq && apt-get install -y --no-install-recommends nftables && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0644 src/catalog.py src/environments.py src/egress.py src/worker.py ./

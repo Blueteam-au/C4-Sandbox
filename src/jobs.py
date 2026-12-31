@@ -211,6 +211,8 @@ class CapeJob(Job):
     def __init__(self, owner, name, mode, sample, now, profile, settings):
         super().__init__(owner, name, mode, sample, now, profile, settings)
         self.cape = {"phase": "queued", "task_id": None}
+        if mode == "cape-submit" and "managed" in CAPE:
+            self.cape.update(managed=True, revision=CAPE["managed"]["revision"])
         self.live_start = None
         if profile.live and mode == "cape-submit":
             self.cape.update(live="waiting", preview_artifacts=0)
@@ -312,13 +314,18 @@ class CapeJob(Job):
         if self.live_start is not None and not self.findings:
             duration = int(((self.ended or now) - self.live_start) * 1000)
         source = "Imported CAPEv2 JSON" if imported else "Private CAPEv2 API"
+        network = "report" if imported else "managed"
+        connectivity = "Report only" if imported else "Private CAPEv2 server"
+        if self.cape.get("managed"):
+            source = "C4 managed CAPEv2"
+            network = self.settings["network"]
+            connectivity = "Public web and DNS" if network == "web" else "Offline"
         preview = self.profile.live and not self.findings
         if preview:
             source = "Live CAPEv2 preview"
         return dict(id=self.id, name=self.name, mode=self.mode, size=self.size, sha256=self.digest,
-                    profile=self.profile.id, label=self.profile.label, settings=None, pool="cape",
-                    network="report" if imported else "managed", config_revision=REVISION,
-                    connectivity="Report only" if imported else "Private CAPEv2 server",
+                    profile=self.profile.id, label=self.profile.label, settings=self.settings, pool="cape",
+                    network=network, config_revision=REVISION, connectivity=connectivity,
                     coverage=("Provisional CAPEv2 activity preview" if preview else "Selected evidence from CAPEv2 report.json"),
                     cape=self.cape.copy(),
                     telemetry=dict(source=source,
@@ -339,16 +346,18 @@ class Pool:
             return job
         return None
 
-    def submit(self, owner, name, mode, sample, now, profile_id=None, **values):
+    def submit(self, owner, name, mode, sample, now, profile_id=None, *, cape_settings=None, **values):
         try:
             if mode in CAPE_MODES:
-                environment = cape_environment(mode, profile_id)
+                environment = cape_environment(mode, profile_id, cape_settings)
                 if values:
                     raise ValueError("CAPEv2 uses the selected server environment.")
                 profile = CapeProfile(profile_id, environment["label"] if environment else "CAPEv2",
                                       CAPE["deadline_seconds"], bool(environment and environment.get("live")))
-                settings = None
+                settings = environment.get("settings") if environment else None
             else:
+                if cape_settings is not None:
+                    raise ValueError("CAPEv2 settings require a CAPEv2 submission.")
                 profile, settings = resolve(DEFAULT_PROFILE if profile_id is None else profile_id, mode, values)
         except ValueError as error:
             raise Rejected(400, str(error)) from error
