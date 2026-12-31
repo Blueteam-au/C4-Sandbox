@@ -31,6 +31,12 @@ def main():
     managed = CAPE["managed"]
     if Path("/opt/CAPEv2/.c4-revision").read_text().strip() != managed["revision"]:
         raise RuntimeError("Rebuild CAPEv2 for the selected source revision.")
+    work = Path("/work")
+    if work.is_dir():
+        for root, dirs, files in os.walk(work):
+            os.chown(root, 10001, 10001)
+            for name in (*dirs, *files):
+                os.lchown(os.path.join(root, name), 10001, 10001)
     edges = os.environ["C4_DENY_IPS"].split()
     if not edges and any("web" in cape_choices(entry)["network"] for entry in CAPE["environments"]):
         raise RuntimeError("Configure gateway addresses in C4_DENY_IPS.")
