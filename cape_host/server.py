@@ -13,11 +13,11 @@ from time import monotonic
 
 from aiohttp import web, WSMsgType
 
-from .evidence import Evidence
+from .evidence import Evidence, WindowsEvidence
 
 
 def validate(config, binding):
-    """Accept only a configured Linux machine and the matching operator's task directory."""
+    """Accept only a configured machine and the matching operator's task directory."""
     number = binding["task_id"]
     owner = config["owner_id"]
     if (type(number) is not int or not 0 < number <= 0xffffffff
@@ -28,7 +28,8 @@ def validate(config, binding):
         raise ValueError("Unknown CAPE task or service account")
     folder = Path(binding["directory"])
     machine = config["machines"][binding["machine"]]
-    if (not folder.is_absolute() or folder.is_symlink() or folder.name != str(number)
+    if (machine.get("platform", "linux") not in ("linux", "windows")
+            or not folder.is_absolute() or folder.is_symlink() or folder.name != str(number)
             or folder.parent.name != "analyses" or not folder.is_dir()
             or not Path(machine["display"]).is_absolute() or not Path(config["socket_dir"]).is_absolute()
             or type(config["poll_ms"]) is not int or not 50 <= config["poll_ms"] <= 2000
@@ -108,7 +109,8 @@ class Companion:
         self.started = monotonic()
 
     async def forward(self, ws):
-        source = Evidence(self.directory, self.machine.get("capture_ip", self.machine["ip"]), self.machine["http_ports"])
+        evidence = WindowsEvidence if self.machine.get("platform", "linux") == "windows" else Evidence
+        source = evidence(self.directory, self.machine.get("capture_ip", self.machine["ip"]), self.machine["http_ports"])
         try:
             while True:
                 rows = source.poll()

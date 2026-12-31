@@ -15,7 +15,7 @@ class C4Live(Auxiliary):
 
     def start(self):
         task = self.task
-        if (task.category != "file" or self.machine.platform != "linux"
+        if (task.category != "file" or self.machine.platform not in ("linux", "windows")
                 or not re.fullmatch(r"c4live-[a-f0-9]{64}", task.custom or "")):
             return
         binding = dict(task_id=task.id, machine=self.machine.label, ip=self.machine.ip, owner_id=task.user_id,

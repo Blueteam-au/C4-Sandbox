@@ -6,13 +6,14 @@ import io
 import json
 from pathlib import Path
 from socket import inet_aton
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 
 import aiohttp
 import dpkt
 
-from cape_host.evidence import Evidence
+from cape_host.evidence import Evidence, WindowsEvidence
 
 GUEST = "192.0.2.5"
 HOST = "192.0.2.1"
@@ -39,6 +40,186 @@ def capture():
                         data=b"HTTP/1.1 200 OK\r\n\r\nprivate"), True)
     packet(dpkt.tcp.TCP(sport=50202, dport=4444, flags=dpkt.tcp.TH_ACK, data=request))
     return output.getvalue()
+
+
+def bson_document(document):
+    body = b"".join(bson_element(key, value) for key, value in document.items())
+    return struct.pack("<i", len(body) + 5) + body + b"\0"
+
+
+def bson_element(key, value):
+    name = key.encode() + b"\0"
+    if isinstance(value, bool):
+        return b"\x08" + name + (b"\x01" if value else b"\x00")
+    if isinstance(value, int):
+        if -(2**31) <= value < 2**31:
+            return b"\x10" + name + struct.pack("<i", value)
+        return b"\x12" + name + struct.pack("<q", value)
+    if isinstance(value, float):
+        return b"\x01" + name + struct.pack("<d", value)
+    if isinstance(value, str):
+        raw = value.encode() + b"\0"
+        return b"\x02" + name + struct.pack("<i", len(raw)) + raw
+    if value is None:
+        return b"\x0a" + name
+    if isinstance(value, (list, tuple)):
+        return b"\x04" + name + bson_document({str(i): item for i, item in enumerate(value)})
+    if isinstance(value, dict):
+        return b"\x03" + name + bson_document(value)
+    if isinstance(value, bytes):
+        return b"\x05" + name + struct.pack("<i", len(value)) + b"\x00" + value
+    raise TypeError(f"Unsupported BSON test value: {type(value).__name__}")
+
+
+class WindowsEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.directory = Path(folder)
+        (self.directory / "logs").mkdir()
+        self.log = self.directory / "logs/1.bson"
+        self.source = WindowsEvidence(self.directory, GUEST, [8088])
+        self.addCleanup(self.source.close)
+
+    def test_windows_evidence_projects_bson_process_file_and_network_calls(self):
+        info_process = bson_document({
+            "type": "info", "I": 1, "name": "__process__", "category": "process",
+            "args": [["ProcessIdentifier", "p"], ["ParentProcessIdentifier", "p"], ["ModulePath", "s"]],
+        })
+        call_process = bson_document({
+            "I": 1, "args": [4242, 100, "C:\\Windows\\System32\\sample.exe"],
+        })
+        info_file = bson_document({
+            "type": "info", "I": 2, "name": "CreateFileW", "category": "filesystem",
+            "args": [["FileName", "s"], ["CommandLine", "s"]],
+        })
+        call_file = bson_document({
+            "I": 2, "args": ["C:\\Sandbox\\drop.txt", "private-command-line"],
+        })
+        info_network = bson_document({
+            "type": "info", "I": 3, "name": "Connect", "category": "network",
+            "args": [["IpAddress", "s"], ["HostName", "s"]],
+        })
+        call_network = bson_document({
+            "I": 3, "args": ["203.0.113.5", "fixture.test"],
+        })
+        info_registry = bson_document({
+            "type": "info", "I": 4, "name": "RegSetValueEx", "category": "registry",
+            "args": [["FullName", "s"], ["Data", "s"]],
+        })
+        call_registry = bson_document({
+            "I": 4, "args": ["HKCU\\Software\\Fixture", "private-registry-data"],
+        })
+        self.log.write_bytes(info_process + call_process + info_file + call_file
+                             + info_network + call_network + info_registry + call_registry)
+        rows = self.source.poll()
+        self.assertFalse(self.source.gap)
+        self.assertEqual([(r["kind"], r["group"], r["call"], r["target"]) for r in rows], [
+            ("process", "start", "Process", "C:\\Windows\\System32\\sample.exe"),
+            ("file", "api", "CreateFileW", "C:\\Sandbox\\drop.txt"),
+            ("network", "connect", "Connect", "fixture.test"),
+        ])
+        self.assertEqual((rows[0]["pid"], rows[0]["parent"]), (4242, 100))
+        self.assertEqual(rows[1]["pid"], 1)
+        self.assertEqual(rows[2]["pid"], 1)
+        self.assertNotIn("private", json.dumps(rows))
+
+        with self.log.open("ab") as stream:
+            stream.write(bson_document({"I": 2, "args": ["C:\\Sandbox\\second.txt", "another-secret"]}))
+        tail = self.source.poll()
+        self.assertEqual([(r["kind"], r["group"], r["call"], r["target"]) for r in tail],
+                         [("file", "api", "CreateFileW", "C:\\Sandbox\\second.txt")])
+        self.assertFalse(self.source.poll())
+
+    def test_windows_evidence_handles_partial_malformed_and_protobuf(self):
+        info = bson_document({
+            "type": "info", "I": 1, "name": "CreateFileW", "category": "filesystem",
+            "args": [["FileName", "s"]],
+        })
+        call = bson_document({"I": 1, "args": ["C:\\Sandbox\\partial.txt"]})
+        self.log.write_bytes(info)
+        self.assertFalse(self.source.poll())
+        with self.log.open("ab") as stream:
+            stream.write(call[:len(call) // 2])
+        self.assertFalse(self.source.poll())
+        self.assertFalse(self.source.gap)
+        with self.log.open("ab") as stream:
+            stream.write(call[len(call) // 2:])
+        rows = self.source.poll()
+        self.assertEqual([r["target"] for r in rows], ["C:\\Sandbox\\partial.txt"])
+
+        with self.log.open("ab") as stream:
+            stream.write(struct.pack("<I", 100000))
+        self.assertFalse(self.source.poll())
+        self.assertTrue(self.source.gap)
+
+        protobuf = self.directory / "logs/2.protobuf"
+        protobuf.write_bytes(b"\x0a\x08fixture!")
+        self.assertEqual(self.source.poll(), [])
+        self.assertTrue(self.source.gap)
+
+        (self.directory / "dump.pcap").write_bytes(capture())
+        rows = self.source.poll()
+        self.assertFalse(self.source.backlog)
+        self.assertEqual([r["target"] for r in rows if r["group"] == "dns"],
+                         ["fixture.test", "fixture.test"])
+        self.assertEqual([r["target"] for r in rows if r["group"] == "tcp"], ["192.0.2.1:8088"])
+        self.assertEqual(len([r for r in rows if r["group"] == "http"]), 2)
+
+    def test_windows_platform_bridge_validation_and_c4live(self):
+        import importlib.util
+        import sys
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from cape_host.server import validate
+
+        directory = self.directory / "analyses/1"
+        directory.mkdir(parents=True)
+        machine = {"ip": GUEST, "display": "/run/guest-1.sock", "http_ports": [80]}
+        config = {"owner_id": 1, "socket_dir": "/run/bridge", "max_events": 128, "poll_ms": 100,
+                  "machines": {"vm1": machine | {"platform": "windows"}}}
+        binding = {"task_id": 1, "machine": "vm1", "ip": GUEST, "owner_id": 1, "timeout": 30,
+                   "custom": "c4live-" + "f" * 64, "directory": str(directory)}
+        validate(config, binding)
+        validate(config | {"machines": {"vm1": machine}}, binding)
+        config["machines"]["vm1"]["platform"] = "mac"
+        with self.assertRaises(ValueError):
+            validate(config, binding)
+
+        root = Path(__file__).resolve().parents[1]
+        folder = Path(self.enterContext(TemporaryDirectory(dir="/tmp")))
+        task_directory = folder / "storage/analyses/27"
+        task_directory.mkdir(parents=True)
+        (task_directory / "binary").write_bytes(b"test")
+        spec = importlib.util.spec_from_file_location("c4live", root / "cape_host/c4live.py")
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"lib.cuckoo.common.abstracts": SimpleNamespace(Auxiliary=object),
+                                      "lib.cuckoo.common.constants": SimpleNamespace(CUCKOO_ROOT=str(folder))}):
+            spec.loader.exec_module(module)
+        config_path = folder / "config.json"
+        config_path.write_text(json.dumps({
+            "socket_dir": str(folder), "max_events": 128, "poll_ms": 100, "owner_id": 5,
+            "machines": {"test": {"display": str(folder / "vnc"), "ip": GUEST,
+                                  "http_ports": [], "platform": "windows"}},
+        }))
+        aux = module.C4Live()
+        aux.options = SimpleNamespace(interpreter=sys.executable, root=str(root), config=str(config_path))
+        aux.task = SimpleNamespace(id=27, category="file", custom=None, user_id=5, timeout=30)
+        aux.machine = SimpleNamespace(label="test", platform="windows", ip=GUEST)
+        aux.start()
+        self.assertIsNone(aux.process)
+        aux.task.custom = "c4live-" + "b" * 64
+        socket = folder / "task-27/stream.sock"
+        try:
+            aux.start()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline and not socket.is_socket():
+                time.sleep(.02)
+            self.assertTrue(socket.is_socket())
+        finally:
+            aux.stop()
+        self.assertFalse(socket.exists())
 
 
 class EvidenceTests(unittest.TestCase):
