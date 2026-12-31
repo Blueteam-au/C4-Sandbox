@@ -129,6 +129,7 @@ el("demo").onclick = async () => {
 };
 
 function summary(job) {
+  el("strip").classList.remove("live");
   const running = job?.status === "running";
   const done = job && !active(job);
   const mode = job ? job.mode : cape.selected ? cape.mode() : el("launch").elements.mode.value;
@@ -177,7 +178,8 @@ function summary(job) {
 }
 
 function timeline() {
-  const end = current?.pool === "cape" ? events.findLast(item => item.ms != null)?.ms || 0 : current?.elapsed_ms || 0;
+  const last = events.findLast(item => item.ms != null)?.ms || 0;
+  const end = current?.pool === "cape" && !cape.viewing(current) ? last : Math.max(last, current?.elapsed_ms || 0);
   range(el("timeline"), end, position);
   el("timeline").setAttribute("aria-valuetext", stamp(position ?? end));
   el("latest").hidden = position === null;
@@ -191,7 +193,7 @@ function timeline() {
 function seek(ms) {
   position = ms;
   timeline();
-  if (current?.pool !== "cape") viewer.review(position);
+  if (current?.pool !== "cape" || cape.viewing(current)) viewer.review(position);
   analysis.render(position === null ? events : events.filter(event => event.ms != null && event.ms <= position));
 }
 el("timeline").oninput = event => {
@@ -202,11 +204,25 @@ el("latest").onclick = () => seek(null);
 
 function render(job) {
   const added = job.events || [];
+  if (cape.viewing(current) && !cape.viewing(job)) {
+    viewer.reset();
+    position = null;
+    analysis.render(events);
+  }
+  if (job.reset_events) {
+    el("drawer").close();
+    position = null;
+    events = [];
+    analysis.reset("cape");
+  }
   current = job;
   events.push(...added.map(describe));
   summary(job);
-  if (job.pool === "cape") cape.show(job, events);
-  else viewer.update(job, position);
+  if (job.pool === "cape" && !cape.viewing(job)) cape.show(job, events);
+  else {
+    if (cape.viewing(job)) cape.reset();
+    viewer.update(job, position);
+  }
   timeline();
   if (added.length && position === null) analysis.render(events);
 }
@@ -242,7 +258,8 @@ async function end(job, startNew = false) {
   const revision = ++generation;
   try {
     if (job.id === selected) await viewer.sample(true);
-    const stopped = await api("/" + job.id + "?after=" + (job.id === selected ? events.length : 0), {method: "DELETE"});
+    const stopped = await api("/" + job.id + "?after=" + (job.id === selected ? events.length : 0) +
+      (job.cape?.live ? "&preview=1" : ""), {method: "DELETE"});
     sessions = sessions.map(item => item.id === job.id ? stopped : item);
     if (generation !== revision) return;
     if (startNew) select(null);
@@ -377,7 +394,7 @@ async function refresh() {
     if (!selected && live) select(live.id);
     if (selected && (!current || active(current))) {
       const request = generation;
-      const job = await api("/" + selected + "?after=" + events.length);
+      const job = await api("/" + selected + "?after=" + events.length + (current?.cape?.live ? "&preview=1" : ""));
       if (request === generation && !pending) render(job);
     }
   } catch (error) {

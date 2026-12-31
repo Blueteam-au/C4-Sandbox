@@ -176,19 +176,90 @@ class CapeProfile:
     id: str | None
     label: str
     boot_timeout: int
+    live: bool = False
     pool: str = "cape"
 
 
+LIVE_GROUPS = {"process": {"start", "exit", "fork"}, "file": {"api", "read", "write", "remove", "artifact"},
+               "network": {"connect", "tcp", "dns", "http"}}
+
+
+def live_event(row):
+    """Keep the preview small. Neither raw trace lines nor guest buffers cross this API."""
+    if not isinstance(row, dict) or set(row) - {"kind", "group", "call", "target", "pid", "parent", "child", "ms", "http_status"}:
+        return None
+    for key, size in (("kind", 10), ("group", 12), ("call", 32), ("target", 320)):
+        value = row.get(key)
+        if not isinstance(value, str) or not 0 < len(value) <= size or not value.isprintable():
+            return None
+    if row["group"] not in LIVE_GROUPS.get(row["kind"], ()):
+        return None
+    if type(row.get("ms")) is not int or not 0 <= row["ms"] <= 86400000:
+        return None
+    for name in ("pid", "parent", "child"):
+        if name in row and (type(row[name]) is not int or not 1 <= row[name] <= 0xffffffff):
+            return None
+    if "http_status" in row and (row["group"] != "http" or type(row["http_status"]) is not int
+                                 or not 100 <= row["http_status"] <= 599):
+        return None
+    return {"pid": None, **row, "detail": row["call"] + " · " + row["target"]}
+
+
 class CapeJob(Job):
-    """A finished report or remote task. There is no interactive desktop on this channel."""
+    """A report or an optionally interactive, task-bound remote submission."""
 
     def __init__(self, owner, name, mode, sample, now, profile, settings):
         super().__init__(owner, name, mode, sample, now, profile, settings)
         self.cape = {"phase": "queued", "task_id": None}
+        self.live_start = None
+        if profile.live and mode == "cape-submit":
+            self.cape.update(live="waiting", preview_artifacts=0)
         self.findings = None
         if mode == "cape-import":
             # Never display the report file's hash or length as those of the analysed sample.
             self.digest = self.size = None
+
+    @property
+    def desktop(self):
+        return (self.ended is None and self.status == "running" and self.cape["phase"] == "running"
+                and self.cape.get("live") == "connected")
+
+    def finish(self, status, now):
+        super().finish(status, now)
+        if self.profile.live:
+            self.cape["live"] = "ended"
+
+    def preview(self, data, now):
+        if (not self.profile.live or self.mode != "cape-submit" or self.cape["phase"] != "running"
+                or type(data.get("task_id")) is not int or data["task_id"] != self.cape["task_id"]):
+            self.gap = True
+            return
+        state = data.get("live")
+        if state in ("connected", "unavailable", "ended"):
+            if self.cape["live"] == "ended":
+                return
+            self.cape["live"] = state
+            if state == "connected" and self.live_start is None:
+                self.live_start = now
+            if state == "unavailable":
+                self.gap = True
+            return
+        batch = data.get("events")
+        if not self.desktop or not isinstance(batch, list) or len(batch) > 128:
+            self.gap = True
+            return
+        self.gap |= bool(data.get("gap"))
+        for row in batch:
+            if len(self.events) >= MAX_EVENTS:
+                self.truncated = True
+                break
+            event = live_event(row)
+            if event:
+                if event["group"] == "artifact":
+                    self.cape["preview_artifacts"] += 1
+                self.events.append(event)
+            else:
+                self.gap = True
 
     def accept(self, data, now):
         if self.ended is not None:
@@ -198,6 +269,9 @@ class CapeJob(Job):
         if "error" in data:
             self.cape["error"] = str(data["error"])[:192]
             self.finish("failed", now)
+            return
+        if "live" in data or "events" in data:
+            self.preview(data, now)
             return
         if "report" not in data:
             phase, task = data.get("phase"), data.get("task_id")
@@ -209,6 +283,8 @@ class CapeJob(Job):
                 return
             self.status = "running"
             self.cape.update(phase=phase, task_id=task)
+            if self.profile.live and phase in ("completed", "distributed_completed", "reported"):
+                self.cape["live"] = "ended"
             return
 
         report = data["report"]
@@ -233,14 +309,22 @@ class CapeJob(Job):
     def summary(self, now):
         imported = self.mode == "cape-import"
         duration = self.cape.get("duration_ms")
+        if self.live_start is not None and not self.findings:
+            duration = int(((self.ended or now) - self.live_start) * 1000)
+        source = "Imported CAPEv2 JSON" if imported else "Private CAPEv2 API"
+        preview = self.profile.live and not self.findings
+        if preview:
+            source = "Live CAPEv2 preview"
         return dict(id=self.id, name=self.name, mode=self.mode, size=self.size, sha256=self.digest,
                     profile=self.profile.id, label=self.profile.label, settings=None, pool="cape",
                     network="report" if imported else "managed", config_revision=REVISION,
                     connectivity="Report only" if imported else "Private CAPEv2 server",
-                    coverage="Selected evidence from CAPEv2 report.json", cape=self.cape.copy(),
-                    telemetry=dict(source="Imported CAPEv2 JSON" if imported else "Private CAPEv2 API",
+                    coverage=("Provisional CAPEv2 activity preview" if preview else "Selected evidence from CAPEv2 report.json"),
+                    cape=self.cape.copy(),
+                    telemetry=dict(source=source,
                                    activity=bool(self.events), resource_samples=False,
-                                   gap=self.cape.get("has_errors", False), unfinished=0),
+                                   gap=self.cape.get("has_errors", False) or (self.gap and not self.findings),
+                                   unfinished=0),
                     created=self.created, status=self.status, remaining=self.remaining(now),
                     elapsed_ms=duration or 0, count=len(self.events), truncated=self.truncated, resources=None)
 
@@ -262,7 +346,7 @@ class Pool:
                 if values:
                     raise ValueError("CAPEv2 uses the selected server environment.")
                 profile = CapeProfile(profile_id, environment["label"] if environment else "CAPEv2",
-                                      CAPE["deadline_seconds"])
+                                      CAPE["deadline_seconds"], bool(environment and environment.get("live")))
                 settings = None
             else:
                 profile, settings = resolve(DEFAULT_PROFILE if profile_id is None else profile_id, mode, values)

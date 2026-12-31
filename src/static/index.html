@@ -159,7 +159,7 @@
           <div id="ram"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#ram"></use></svg>RAM <strong>—</strong><div class="gauge"><i></i></div></div>
         </div>
         <div id="cape-counts" hidden>
-          <span>Signatures <b id="cape-signatures">—</b></span>
+          <span><label id="cape-signatures-label">Signatures</label> <b id="cape-signatures">—</b></span>
           <span>Artifacts <b id="cape-artifacts">—</b></span>
         </div>
       </div>
@@ -265,7 +265,8 @@
     <p>Guests with web access can send data to public sites. Check Advanced for the selected policy before starting. Choose an offline profile when a file must stay isolated.</p>
     <div id="cape-help" hidden>
       <h3>CAPEv2</h3>
-      <p>Open an uncompressed CAPEv2 file report to inspect selected findings. Importing JSON never runs a sample. Private server submissions are available only when configured. CAPEv2 tasks show a report after processing. An empty timestamp or PID means the report supplied no attribution.</p>
+      <p>Open a CAPEv2 JSON report to inspect findings without running a sample. On a private server, choose a Linux environment marked Live desktop to interact with the guest and watch a preview of its activity. Stop tracking closes your connection. The server can continue analysing the file.</p>
+      <p>The completed report replaces the preview after C4 verifies the task number and file hash. Counts and timing can change. An empty timestamp or PID means the source supplied no attribution.</p>
     </div>
     <h3>Private tasks</h3>
     <p>Only use files you are authorised to inspect. Open File details for the location inside the guest. Reports include arguments that may be sensitive. Snapshots are saved to this device.</p>

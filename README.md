@@ -2,19 +2,19 @@
 
 C4 Sandbox opens a disposable desktop in the browser. Choose Debian 13 or Ubuntu 24.04 LTS, interact with the guest and review process activity, file operations and network attempts. Both shipped Linux profiles allow public HTTP, HTTPS and DNS. A file running inside the guest can send data to public sites.
 
-**Interactive** is the default engine. **[CAPEv2](docs/capev2.md)** opens existing file reports and can submit files to a private CAPEv2 server when configured. Both use the same OIDC sign-in, private history, process tree and event table. The example configuration enables local report imports. It sends no files to an external analysis service.
+**Interactive** is the default engine. **[CAPEv2](docs/capev2.md)** opens existing reports and can submit files to a private CAPEv2 server. On [live Linux environments](docs/capev2.md#live-linux-sessions), you can control the CAPE guest, follow its activity and review the verified report in one session. Both engines use the same OIDC sign-in, private history, process tree and event table. The example configuration enables local report imports only.
 
 One controller holds the queue and private reports. An experimental Windows Server 2025 EC2 pool is disabled by default. Use benign inputs while evaluating the service. C4 does not offer URL submission or public sharing.
 
 ![C4 Sandbox showing the Ubuntu desktop, event table and process tree for a harmless Bash example](docs/session.png)
 
-[New analysis](docs/launch.png) · [Advanced settings](docs/advanced.png) · [Process details](docs/process.png) · [More Info](docs/inspection.png) · [CAPEv2 dashboard](docs/cape.png)
+[New analysis](docs/launch.png) · [Advanced settings](docs/advanced.png) · [Process details](docs/process.png) · [More Info](docs/inspection.png) · [Live CAPEv2](docs/cape-live.png) · [CAPEv2 report](docs/cape.png)
 
 [Install](#standalone-installation) · [Set up OIDC](#oidc-single-sign-on) · [Configure environments](#configuring-the-runtime) · [Run tests](#development-and-verification)
 
 ## Try the example
 
-To explore a report without running a guest, choose **New task → CAPEv2 → Open example**. The synthetic report includes a process tree, registry activity, files, DNS and HTTP. Select **Interactive** for a live desktop.
+To explore a report without running a guest, choose **New task → CAPEv2 → Open example**. The synthetic report includes a process tree, registry activity, files, DNS and HTTP. For a live CAPEv2 guest, look for **Live desktop** in the private server's environment picker.
 
 1. Open your sandbox and sign in through your identity provider. In **New analysis**, choose a Linux environment and check its Internet policy. Open **Advanced** to set CPU, memory, resolution and session length. Choose **Run example**. The script writes a text file, copies it and tries a loopback connection.
 2. Click inside the desktop, type `touch keyboard.txt` and press Enter. Below the desktop, select **Files** and search for `keyboard.txt`. Expand the row to read the raw system call and its result.
@@ -178,8 +178,8 @@ C4_ENVIRONMENTS_FILE=tests/fixtures/runtime.json PYTHONPATH=src python -m unitte
 node --test tests/*.test.mjs
 ```
 
-For a live operator test on your own deployment, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Run `python tests/browser_smoke.py --origin https://sandbox.example.org` with your hostname. Sign in with an idle test account. This uses one worker at a time and checks both Linux desktops, saved choices, the timeline, process tree, reload, exports, mobile layout and sign-out. Add `--check-web` to request `example.com` over HTTP and HTTPS from both guests. Use `--cape-only` to exercise the synthetic CAPEv2 import without starting a guest or submitting a file to a remote server.
+For a live operator test on your own deployment, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Run `python tests/browser_smoke.py --origin https://sandbox.example.org` with your hostname. Sign in with an idle test account. This uses one worker at a time and checks both Linux desktops, saved choices, the timeline, process tree, reload, exports, mobile layout and sign-out. Add `--check-web` to request `example.com` over HTTP and HTTPS from both guests. Use `--cape-only` to exercise the synthetic CAPEv2 import without starting a guest or submitting a file to a remote server. Use `--cape-live ENVIRONMENT_ID` to send one harmless file to a configured live Linux profile and verify its desktop, activity and final report.
 
 ## License
 
-The original code in this repository is available under the [MIT License](LICENSE). Debian, Ubuntu, Linux, QEMU, [noVNC](https://github.com/novnc/noVNC), FreeRDP, TigerVNC, Roboto, NGINX, OAuth2 Proxy and other dependencies retain their respective licenses. The build fetches these components separately and serves the Roboto web font with its SIL Open Font License under `/static/roboto/`. Windows Server is separately licensed and is not distributed by this repository.
+C4 Sandbox is available under the [MIT License](LICENSE). The optional CAPEv2 patch, CAPE-loaded auxiliary and handler check use [GPL version 3](cape_host/README.md#source-and-licence). Debian, Ubuntu, Linux, QEMU, [noVNC](https://github.com/novnc/noVNC), FreeRDP, TigerVNC, Roboto, NGINX, OAuth2 Proxy and other dependencies retain their respective licenses. The build fetches these components separately and serves the Roboto web font with its SIL Open Font License under `/static/roboto/`. Windows Server is separately licensed and is not distributed by this repository.

@@ -32,10 +32,7 @@ class Slot:
         job = self.job
         if job is None or job.ended is not None:
             return
-        if self.pool == "cape":
-            if frame.type != WSMsgType.TEXT:
-                job.finish("failed", monotonic())
-                return
+        if self.pool == "cape" and frame.type == WSMsgType.TEXT and not frame.data.startswith("closed:"):
             try:
                 data = json.loads(frame.data)
                 if not isinstance(data, dict):
@@ -43,6 +40,10 @@ class Slot:
                 job.accept(data, monotonic())
             except (KeyError, TypeError, ValueError, RecursionError):
                 job.finish("failed", monotonic())
+            if not job.desktop and self.viewer is not None:
+                await self.viewer.close()
+            return
+        if self.pool == "cape" and not job.desktop:
             return
         viewer = self.viewer
         if frame.type == WSMsgType.BINARY:
@@ -72,7 +73,9 @@ class Slot:
             await ws.prepare(request)
             await self.channel.send_str("attach:" + self.tag.hex())
             async for message in ws:
-                if message.type == WSMsgType.BINARY and self.job.ended is None:
+                if self.job.ended is not None or (self.pool == "cape" and not self.job.desktop):
+                    break
+                if message.type == WSMsgType.BINARY:
                     await self.channel.send_bytes(self.tag + message.data)
         finally:
             self.viewer = None
@@ -222,7 +225,7 @@ class Service:
         cape = None
         if "cape" in self.sockets:
             cape = {"environments": [
-                {key: entry[key] for key in ("id", "label", "platform", "analysis_seconds")}
+                {key: entry[key] for key in ("id", "label", "platform", "analysis_seconds", "live") if key in entry}
                 for entry in CAPE["environments"]
             ] if CAPE["api_url"] else []}
         return web.json_response(dict(
@@ -243,8 +246,8 @@ class Service:
         if request.method == "DELETE":
             job.finish("cancelled" if job.status == "queued" else "stopped", monotonic())
         if request.path.endswith("/desktop"):
-            if job.profile.pool == "cape":
-                raise web.HTTPConflict(text="CAPEv2 tasks provide reports only.")
+            if job.profile.pool == "cape" and not job.desktop:
+                raise web.HTTPConflict(text="No live CAPEv2 desktop is available for this task.")
             for slot in self.slots:
                 if slot.job is job and job.status == "running":
                     return await slot.attach(request)
@@ -258,6 +261,10 @@ class Service:
                        if j.status == "queued" and j.profile.pool == job.profile.pool]
             info["position"] = pending.index(job) + 1
         report = request.path.endswith("/report")
+        # Final events replace the provisional stream, even when the cursor is past the new end.
+        if job.profile.pool == "cape" and job.findings is not None and request.query.get("preview") == "1":
+            after = "0"
+            info["reset_events"] = True
         info["events"] = job.events if report else job.events[int(after):]
         headers = {}
         if job.profile.pool == "cape":

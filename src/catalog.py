@@ -155,7 +155,12 @@ def check_cape(cape):
             "Configure a list of CAPEv2 environments.")
     ids = set()
     for row in cape["environments"]:
-        fields(row, "id label machine platform analysis_seconds", "CAPE environment")
+        keys = "id label machine platform analysis_seconds"
+        fields(row, keys + (" live" if isinstance(row, dict) and "live" in row else ""), "CAPE environment")
+        live = row.get("live", False)
+        require(type(live) is bool and (not live or (cape["api_url"] and row["machine"]
+                                                    and row["platform"] == "linux")),
+                "Live CAPEv2 requires a private endpoint and named Linux machine.")
         require(identifier(row["id"]) and row["id"] not in ids
                 and isinstance(row["label"], str) and row["label"].isprintable() and 0 < len(row["label"]) <= 40
                 and isinstance(row["machine"], str)

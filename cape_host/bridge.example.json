@@ -1,0 +1,13 @@
+{
+  "owner_id": 1,
+  "socket_dir": "/run/c4-cape",
+  "poll_ms": 200,
+  "max_events": 2048,
+  "machines": {
+    "capelinux": {
+      "display": "/run/c4-displays/capelinux.sock",
+      "ip": "192.168.119.10",
+      "http_ports": [80, 8088]
+    }
+  }
+}

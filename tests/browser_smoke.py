@@ -1,6 +1,7 @@
 """Operator-invoked smoke test. Use a fresh, idle account and the built-in example."""
 
 import argparse
+from hashlib import sha256
 import json
 import re
 
@@ -332,10 +333,54 @@ def exercise_cape(page, capture=lambda name: None):
     return job["id"]
 
 
+def exercise_cape_live(page, environment, capture=lambda name: None):
+    """One explicit opt-in submission to a controlled Linux pilot. No external network activity."""
+    find = page.locator
+    expect(find("#cape-engine")).to_be_enabled(timeout=120000)
+    find("#cape-engine").click()
+    find("#cape-action").select_option("cape-submit")
+    find("#cape-profile").select_option(environment)
+    expect(find("#cape-policy")).to_contain_text("live desktop")
+    body = (b"#!/bin/bash\nset -eu\numask 077\nsleep 1\n"
+            b"printf 'C4 sample\\n' > /tmp/c4-live-example.txt\n"
+            b"cat /tmp/c4-live-example.txt\ncp /tmp/c4-live-example.txt /tmp/c4-live-copy.txt\nsleep 12\n")
+    find("#file").set_input_files({"name": "example.sh", "mimeType": "application/octet-stream", "buffer": body})
+    capture("live-launch")
+    find("#start").click()
+    expect(find("#paste")).to_be_enabled(timeout=120000)
+    expect(find("#events")).to_contain_text("c4-live-example.txt", timeout=30000)
+    expect(find("#tree")).to_contain_text("cat")
+    expect(find("#report")).to_be_hidden()
+    expect(find("#capture")).to_be_enabled()
+    capture("live-session")
+    find('[data-source="file"]').click()
+    expect(find("#events")).to_contain_text("c4-live-copy.txt")
+    find("#timeline").evaluate("bar => { bar.value = 1; bar.dispatchEvent(new Event('input')) }")
+    expect(find("#paste")).to_be_disabled()
+    find("#latest").click()
+    expect(find("#paste")).to_be_enabled()
+    page.reload()
+    expect(find("#paste")).to_be_enabled(timeout=15000)
+    expect(find("#cape-board")).to_contain_text("Verified task and SHA-256", timeout=240000)
+    expect(find("#paste")).to_be_disabled()
+    expect(find("#events")).to_contain_text("c4-live-example.txt")
+    with page.expect_download() as export:
+        find("#report").click()
+    report = json.loads(export.value.path().read_bytes())
+    assert report["sha256"] == sha256(body).hexdigest()
+    assert report["count"] == len(report["events"]) > 0
+    assert report["findings"]["task_id"] == report["cape"]["task_id"]
+    assert report["status"] == "completed"
+    capture("live-report")
+    print("Verified CAPEv2 desktop, live file events, timeline, reconnect and final export")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-web", action="store_true", help="Request example.com over HTTP and HTTPS in both guests.")
-    parser.add_argument("--cape-only", action="store_true", help="Only open the synthetic CAPEv2 report.")
+    cape = parser.add_mutually_exclusive_group()
+    cape.add_argument("--cape-only", action="store_true", help="Only open the synthetic CAPEv2 report.")
+    cape.add_argument("--cape-live", metavar="PROFILE", help="Submit one harmless script to a live Linux profile.")
     parser.add_argument("--origin", required=True, help="HTTPS origin of the sandbox, e.g. https://sandbox.example.org")
     options = parser.parse_args()
     if not re.fullmatch(r"https://[a-zA-Z0-9][a-zA-Z0-9.-]*/?", options.origin):
@@ -345,8 +390,11 @@ if __name__ == "__main__":
         page = browser.new_page(viewport={"width": 1440, "height": 920})
         print("Sign in through your identity provider in the new window within two minutes.")
         page.goto(options.origin)
-        if options.cape_only:
-            exercise_cape(page)
+        if options.cape_only or options.cape_live:
+            if options.cape_live:
+                exercise_cape_live(page, options.cape_live)
+            else:
+                exercise_cape(page)
             page.locator("#logout").click()
             expect(page.locator("body")).to_contain_text("Signed out of C4 Sandbox")
         else:

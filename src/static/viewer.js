@@ -42,7 +42,8 @@ function restore() {
 
 el("return-view").onclick = restore;
 el("pop").onclick = () => {
-  const [width, height] = job.settings.resolution.split("x");
+  const canvas = display.querySelector("canvas");
+  const [width, height] = job.settings?.resolution.split("x") || [canvas.width, canvas.height];
   popup = window.open("", "_blank", "popup,width=" + width + ",height=" + height);
   if (!popup) {
     message("Allow pop-ups for this site to open the desktop separately.");
@@ -189,7 +190,9 @@ function connect() {
   rfb.addEventListener("connect", () => {
     if (rfb !== client) return;
     connected = true;
-    el("hint").textContent = "Click inside the desktop to type. Use End session to stop the guest.";
+    el("hint").textContent = job.pool === "cape" ?
+      "Click inside the desktop to type. Stop tracking closes this view while CAPEv2 continues." :
+      "Click inside the desktop to type. Use End session to stop the guest.";
     tip("Interactive", "Click inside the desktop to type");
     refresh();
   });

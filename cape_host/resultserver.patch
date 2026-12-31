@@ -1,0 +1,16 @@
+SPDX-License-Identifier: GPL-3.0-only
+Cuckoo Foundation, 2010-2015. C4 Sandbox changes, 2026-12-31.
+
+diff --git a/lib/cuckoo/core/resultserver.py b/lib/cuckoo/core/resultserver.py
+index a5fd291..86a2859 100644
+--- a/lib/cuckoo/core/resultserver.py
++++ b/lib/cuckoo/core/resultserver.py
+@@ -391,5 +391,7 @@ class FileUpload(ProtocolHandler):
+         hasher = hashlib.sha256()
++        live_trace = dump_path == b"logs/strace.log" and cfg.resultserver.get("c4_live_strace") is True
+         tmp_fd = tempfile.NamedTemporaryFile(
+             dir=os.path.dirname(file_path),
+-            prefix=".tmp_upload_",
++            prefix=".c4_trace_" if live_trace else ".tmp_upload_",
++            buffering=0 if live_trace else -1,
+             delete=False,

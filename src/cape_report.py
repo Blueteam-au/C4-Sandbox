@@ -1,6 +1,7 @@
 """Bounded, display-only projection of a CAPEv2 file report. Never load referenced files or URLs."""
 
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, time, timezone
 import json
 import re
 from urllib.parse import urlsplit
@@ -44,6 +45,9 @@ def filename(value):
 
 
 def instant(value):
+    # PCAP records use Unix seconds, unlike the ISO dates in the task metadata.
+    if type(value) in (int, float) and 0 <= value <= 253402300799:
+        return value
     if not isinstance(value, str) or len(value) > 40:
         return None
     try:
@@ -53,13 +57,64 @@ def instant(value):
         return None
 
 
+def linux_offset(value, started, duration):
+    """strace gives a time of day. Only accept a match inside a single task window."""
+    if (started is None or duration is None or duration >= 86400000 or not isinstance(value, str)
+            or not re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?", value)):
+        return None
+    try:
+        clock = time.fromisoformat(value)
+    except ValueError:
+        return None
+    seconds = clock.hour * 3600 + clock.minute * 60 + clock.second + clock.microsecond / 1e6
+    # A short analysis can cross midnight.
+    elapsed = round(((seconds - started) % 86400) * 1000)
+    return elapsed if elapsed <= duration else None
+
+
+def linux_file(api, args):
+    """Return a selected successful fs call. Never unpack argv, buffers or raw return text."""
+    name = api.get("api")
+    result = integer(api.get("return"), 2**53 - 1)
+    if result is None:
+        return None
+    if name in ("read", "write") and result:
+        # CAPE annotates file descriptors when update_file_descriptors is enabled.
+        match = re.fullmatch(r"[0-9]+ \((.+)\)", clean(args.get("unsigned int fd"), 384))
+        if match:
+            return name, match[1]
+
+    def path(field):
+        value = clean(args.get("const char *" + field), 384)
+        return value[1:-1] if value.startswith('"') and value.endswith('"') else ""
+
+    if name in ("rename", "renameat", "renameat2"):
+        old, new = path("oldname"), path("newname")
+        if old and new:
+            return "api", old + " → " + new
+    if name in ("unlink", "unlinkat", "rmdir"):
+        return "remove", path("pathname")
+    if name in ("mkdir", "mkdirat", "creat", "chmod", "fchmodat"):
+        return "api", path("pathname") or path("filename")
+    if name in ("open", "openat"):
+        flags = clean(args.get("int flags")).split("|")
+        if {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC"}.intersection(flags):
+            return "api", path("filename")
+    return None
+
+
 def http_target(record):
     """Keep host and path only, without headers, credentials, query strings or fragments."""
     try:
         url = urlsplit(clean(record.get("uri"), 512))
-        host = url.hostname or urlsplit("//" + clean(record.get("host"))).hostname
+        server = url if url.hostname else urlsplit("//" + clean(record.get("host")))
+        host = server.hostname
         path = url.path or urlsplit(clean(record.get("path"))).path
         if host:
+            if ":" in host:
+                host = "[" + host + "]"
+            if server.port:
+                host += f":{server.port}"
             return (host + ("/" if not path.startswith("/") else "") + path)[:320]
     except ValueError:
         pass
@@ -114,7 +169,7 @@ def load_report(data, *, max_bytes, max_events, task_id=None, sha256=None):
         entries.append(row)
         return True
 
-    def event(kind, group, call, value, *, pid=None, parent=None, timestamp=None, note=""):
+    def event(kind, group, call, value, *, pid=None, parent=None, timestamp=None, note="", http_status=None):
         value = clean(value, 320)
         if not value:
             return True
@@ -122,8 +177,12 @@ def load_report(data, *, max_bytes, max_events, task_id=None, sha256=None):
         ms = None
         if started is not None and when is not None and 0 <= when - started <= 86400:
             ms = round((when - started) * 1000)
+        elif result["platform"] == "linux":
+            ms = linux_offset(timestamp, started, duration)
         row = dict(kind=kind, group=group, call=call, target=value, pid=pid, ms=ms,
                    detail=clean(note, 320) or f"{call} · {value}")
+        if http_status is not None and http_status >= 100:
+            row["http_status"] = http_status
         if parent and parent != pid:
             row["parent"] = parent
         return append("events", row, max_events)
@@ -160,7 +219,10 @@ def load_report(data, *, max_bytes, max_events, task_id=None, sha256=None):
     for label, files in (("Dropped file", report.get("dropped")), ("Payload", cape.get("payloads"))):
         for entry in items(files):
             artifact = obj(entry)
-            name = filename(artifact.get("name")) or filename(artifact.get("path"))
+            names = artifact.get("name")
+            if isinstance(names, list):
+                names = next((n for n in names[:8] if filename(n)), "")
+            name = filename(names) or filename(artifact.get("path"))
             checksum = digest(artifact.get("sha256"))
             if not name and not checksum:
                 continue
@@ -195,15 +257,34 @@ def load_report(data, *, max_bytes, max_events, task_id=None, sha256=None):
     for entry in items(network.get("dns")):
         query = obj(entry)
         domain = clean(query.get("request"))
+        query_type = clean(query.get("type"), 12)
+        operation = "DNS " + query_type if re.fullmatch(r"[A-Z][A-Z0-9]{0,11}", query_type) else "DNS"
         answers = [clean(obj(answer).get("data"), 96) for answer in items(query.get("answers"))[:8]]
-        if not event("network", "dns", "DNS", domain, note=" · ".join(filter(None, [domain, *answers]))):
+        if not event("network", "dns", operation, domain, timestamp=query.get("first_seen"),
+                     note=" · ".join(filter(None, [domain, *answers]))):
             break
-    for key in ("http", "https", "http_ex", "https_ex"):
+    # The PCAP parser can describe a single exchange twice. Match one basic record
+    # to one extended record, preserving repeats and anything with an unknown time.
+    extended = Counter()
+    for key in ("http_ex", "https_ex", "http", "https"):
         for entry in items(network.get(key)):
             request = obj(entry)
             method = clean(request.get("method"), 12)
             call = key.split("_")[0].upper() + (" " + method if method else "")
-            if not event("network", "http", call, http_target(request)):
+            target = http_target(request)
+            stamp = instant(request.get("first_seen"))
+            uri = request.get("uri")
+            if (target and method and stamp is not None and isinstance(uri, str)
+                    and 0 < len(uri) < 512 and len(target) < 320):
+                # The query is relevant for matching but must never enter the output.
+                pair = (stamp, call, target, uri.partition("?")[2])
+                if key.endswith("_ex"):
+                    extended[pair] += 1
+                elif extended[pair]:
+                    extended[pair] -= 1
+                    continue
+            if not event("network", "http", call, target, timestamp=stamp,
+                         http_status=integer(request.get("status"), 599)):
                 break
     for proto in ("tcp", "udp"):
         for entry in items(network.get(proto)):
@@ -261,14 +342,21 @@ def load_report(data, *, max_bytes, max_events, task_id=None, sha256=None):
             result["truncated"] = True
         for entry in calls[:10000]:
             api = obj(entry)
-            category = categories.get(clean(api.get("category"), 24))
+            key = clean(api.get("category"), 24)
+            category = categories.get(key)
+            linux_fs = key == "fs" and result["platform"] == "linux"
             name = clean(api.get("api"), 72)
-            if not category or not name:
+            if not (category or linux_fs) or not name:
                 continue
-            kind, keys = category
             args = api.get("arguments")
             if isinstance(args, list):
                 args = {clean(obj(arg).get("name"), 32): obj(arg).get("value") for arg in args[:32]}
+            if linux_fs:
+                action = linux_file(api, obj(args))
+                if action and not event("file", action[0], name, action[1], pid=pid, timestamp=api.get("timestamp")):
+                    break
+                continue
+            kind, keys = category
             value = next((clean(obj(args).get(key), 320) for key in keys if obj(args).get(key)), "")
             if value and not event(kind, "api", name, value, pid=pid, timestamp=api.get("timestamp")):
                 break

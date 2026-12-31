@@ -12,14 +12,15 @@ export const windowsSources = {
 };
 export const capeSources = {
   debug: {all: "All events", process: "Processes", registry: "Registry", system: "System", api: "API calls"},
-  network: {all: "All traffic", dns: "DNS", http: "HTTP(S)", tcp: "TCP", udp: "UDP", domain: "Domains"},
+  network: {all: "All traffic", dns: "DNS", http: "HTTP(S)", connect: "Connect", tcp: "TCP", udp: "UDP", domain: "Domains"},
   file: {all: "All files", read: "Read", write: "Write", remove: "Delete", artifact: "Artifacts", api: "API calls"}
 };
 
 export function describe(event) {
   const {detail, call, kind, child} = event;
   if (event.group) {
-    return {...event, args: "", result: "Observed", level: "observed",
+    const result = event.group === "http" && event.http_status ? "HTTP " + event.http_status : "Observed";
+    return {...event, args: "", result, level: "observed",
       important: kind === "network" || kind === "process" || ["write", "artifact", "remove"].includes(event.group)};
   }
   if (event.event_id) {
@@ -94,29 +95,21 @@ export function indexTrace(events) {
     proc.events.push(event);
     proc.counts[event.kind] = (proc.counts[event.kind] || 0) + 1;
     proc.important ||= event.important;
-    if (event.child && event.child !== proc.id) {
-      const child = ensure(event.child, event.ms);
-      if (!child.parent) {
-        child.parent = proc.id;
-        proc.children.push(child);
-      }
-    }
+    if (event.child) ensure(event.child, event.ms);
     if (event.group === "start" || ((event.call.startsWith("execve") || event.event_id === 4688) && event.level === "success")) {
       proc.path = event.target;
       proc.name = proc.path.split(/[\\/]/).pop() || "Process";
       proc.args = event.args;
     }
   }
-  // A report may list children before their parents. Ignore a link that closes a cycle.
+  // Reports can supply a parent ID, while fork events supply a child ID.
+  // Resolve both after indexing and ignore any link that closes a cycle.
   for (const event of events) {
-    const proc = processes.get(event.pid), parent = processes.get(event.parent);
+    const proc = processes.get(event.child || event.pid);
+    const parent = processes.get(event.child ? event.pid : event.parent);
     if (!proc || !parent || proc.parent) continue;
-    const seen = new Set();
     let ancestor = parent;
-    while (ancestor && ancestor !== proc && !seen.has(ancestor)) {
-      seen.add(ancestor);
-      ancestor = processes.get(ancestor.parent);
-    }
+    while (ancestor && ancestor !== proc) ancestor = processes.get(ancestor.parent);
     if (ancestor) continue;
     proc.parent = parent.id;
     parent.children.push(proc);

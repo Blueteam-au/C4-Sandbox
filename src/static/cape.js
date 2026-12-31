@@ -13,6 +13,7 @@ let environments = [];
 export const mode = () => el("cape-action").value;
 export const importing = () => selected && mode() === "cape-import";
 export const environment = () => environments.find(item => item.id === el("cape-profile").value);
+export const viewing = job => job?.status === "running" && job.cape?.phase === "running" && job.cape.live === "connected";
 export const remoteNotice = "Stopping tracking in C4 does not cancel an accepted CAPEv2 task. Check the private server before submitting again.";
 
 export function configure(config, change) {
@@ -20,7 +21,7 @@ export function configure(config, change) {
   el("engines").hidden = el("cape-help").hidden = !config;
   el("cape-action").value = "cape-import";
   el("cape-profile").replaceChildren(...environments.map(item => new Option(
-    [item.label, item.platform, clock(item.analysis_seconds)].filter(Boolean).join(" · "), item.id)));
+    [item.label, item.platform, item.live && "Live desktop", clock(item.analysis_seconds)].filter(Boolean).join(" · "), item.id)));
   el("cape-action").querySelector('[value="cape-submit"]').disabled = !environments.length;
   el("interactive-engine").onclick = () => switchTo(false);
   el("cape-engine").onclick = () => switchTo(true);
@@ -39,9 +40,11 @@ export function configure(config, change) {
       submit ? "Choose a file to send to CAPEv2" : "Choose a CAPEv2 file report";
     el("file").accept = importing() ? ".json,application/json" : "";
     el("demo").hidden = el("launch").querySelector(".or").hidden = submit;
-    el("start").querySelector("span").textContent = !selected ? "Start analysis" :
+    const live = submit && environment()?.live;
+    el("start").querySelector("span").textContent = live ? "Start live analysis" : !selected ? "Start analysis" :
       submit ? "Submit to private CAPEv2" : "Open report";
-    el("cape-policy").textContent = submit ?
+    el("cape-policy").textContent = live ?
+      "Use the live desktop and watch activity as it happens. The verified report replaces this preview. The private server controls network access and retention." : submit ?
       "The private server will run this file using its own network and retention policies. Results appear after processing." :
       "Open an uncompressed report.json from a file analysis. C4 imports the evidence without running or forwarding the sample.";
     change();
@@ -69,10 +72,14 @@ export function metadata(job, pendingFile) {
   const local = job ? job.mode === "cape-import" : importing();
   const finding = job?.findings;
   const id = job?.cape.task_id;
-  el("strip").textContent = local ? "Imported report" : "Private CAPEv2 analysis";
+  const live = viewing(job);
+  el("strip").textContent = live ? (job.telemetry.gap ? "Live · Capture gap" : "Live · Activity preview") :
+    local ? "Imported report" : "Private CAPEv2 analysis";
+  el("strip").classList.toggle("live", live);
+  if (live) el("screen").setAttribute("aria-label", "Live CAPEv2 desktop");
   el("network-label").textContent = local ? "No execution" : "Remote";
   el("network-label").title = local ? "Read an existing JSON report" : "Guest networking is managed by CAPEv2";
-  el("guest-name").textContent = "CAPEv2";
+  el("guest-name").textContent = live ? job.label : "CAPEv2";
   el("architecture").textContent = id ? "Task #" + id : "";
   el("name").textContent = job?.name || pendingFile?.name || (local ? "CAPEv2 report" : environment()?.label);
   el("hash-label").textContent = job ? "SHA-256" : "Source";
@@ -81,11 +88,12 @@ export function metadata(job, pendingFile) {
   el("hash").title = job?.sha256 ? "Copy SHA-256 · " + job.sha256 : "";
   el("date-label").textContent = job ? local ? "Import" : "Sent" : "Limit";
   el("before-task").textContent = local ? "Report only" : "Server-managed guest";
-  el("cape-signatures").textContent = job?.cape.signatures ?? "—";
-  el("cape-artifacts").textContent = job?.cape.artifacts ?? "—";
-  el("timer").textContent = finding?.duration_ms != null ? clock(finding.duration_ms / 1000) :
+  el("cape-signatures-label").textContent = live ? "Events" : "Signatures";
+  el("cape-signatures").textContent = live ? job.count : job?.cape.signatures ?? "—";
+  el("cape-artifacts").textContent = live ? job.cape.preview_artifacts : job?.cape.artifacts ?? "—";
+  el("timer").textContent = live ? clock(job.elapsed_ms / 1000) : finding?.duration_ms != null ? clock(finding.duration_ms / 1000) :
     !job && !local ? clock(environment().analysis_seconds) : "—";
-  el("timer-label").textContent = finding ? "Reported duration" : job ? "" : local ? "No guest" : "Analysis limit";
+  el("timer-label").textContent = live ? "Live elapsed" : finding ? "Reported duration" : job ? "" : local ? "No guest" : "Analysis limit";
   el("report").hidden = !finding;
   el("details").disabled = el("name").disabled = !finding;
   el("stop").querySelector("span").textContent = job?.status === "queued" || local ? "Cancel" : "Stop tracking";
@@ -170,7 +178,10 @@ export function show(job, events) {
   board.hidden = false;
   if (!data) {
     const running = ["queued", "booting", "running"].includes(job.status);
-    let text = job.cape.error || (running ? phases[job.cape.phase] : "");
+    const status = {waiting: "Connecting to the live desktop…", unavailable: "Live view unavailable. Waiting for the report.",
+      ended: "Desktop closed. Waiting for the report."};
+    const progress = job.cape.phase === "running" && status[job.cape.live];
+    let text = job.cape.error || (running ? progress || phases[job.cape.phase] : "");
     if (!text && job.status === "queued") text = "Queued" + (job.position ? " · #" + job.position : "");
     const msg = node("div", undefined, "cape-progress");
     msg.append(icon(running ? "clock" : "report"),

@@ -93,6 +93,8 @@ test("grouping combines repeated operations without hiding different outcomes or
 });
 
 test("CAPEv2 summary activity remains unattributed and does not imply success", () => {
+  const request = describe({kind: "network", group: "http", call: "HTTP GET", target: "example.com/", http_status: 200});
+  assert.equal(request.result, "HTTP 200");
   const dns = describe({kind: "network", group: "dns", call: "DNS", target: "example.com", pid: null, ms: null});
   const key = describe({kind: "registry", group: "write", call: "Write key", target: "HKCU", pid: null, ms: null});
   const trace = indexTrace([dns, key]);
@@ -105,6 +107,15 @@ test("CAPEv2 summary activity remains unattributed and does not imply success", 
   assert.equal(matches(dns, "network"), true);
   assert.equal(matches(key, "registry"), true);
   assert.equal(matches(key, "file"), false);
+});
+
+test("Live CAPEv2 forks cannot create a cycle when process IDs repeat", () => {
+  const fork = (pid, child) => describe({pid, child, kind: "process", group: "fork", call: "clone", ms: 1});
+  const {processes} = indexTrace([fork(1, 2), fork(2, 3), fork(3, 1)]);
+  assert.equal(processes.get(1).parent, null);
+  assert.equal(processes.get(2).parent, 1);
+  assert.equal(processes.get(3).parent, 2);
+  assert.equal(processes.get(3).children.length, 0);
 });
 
 test("CAPEv2 processes link in either order without cycles or invented parents", () => {

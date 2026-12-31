@@ -30,7 +30,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 FROM runtime AS cape
-COPY --chmod=0644 src/catalog.py src/environments.py src/cape_report.py src/cape_worker.py ./
+COPY --chmod=0644 src/catalog.py src/environments.py src/cape_report.py src/cape_live.py src/cape_worker.py ./
 USER 10001:10001
 CMD ["python3", "cape_worker.py"]
 

@@ -37,6 +37,71 @@ def report(value=EXAMPLE, **options):
 
 
 class ReportTests(unittest.TestCase):
+    def test_linux_file_calls_and_artifacts_exclude_buffers_and_unsuccessful_operations(self):
+        raw = json.loads(EXAMPLE)
+        raw["info"]["machine"]["platform"] = "linux"
+        raw["info"]["started"] = "2026-01-01 23:59:59"
+        raw["dropped"] = [{"name": ["/tmp/final.txt"], "path": "/host/opaque"}]
+
+        def call(api, result, *fields):
+            return {"category": "fs", "api": api, "timestamp": "00:00:01.250000", "return": result,
+                    "arguments": [{"name": key, "value": value} for key, value in fields]}
+
+        fd = ("unsigned int fd", "3 (/tmp/a)")
+        buf = ("const char *buf", "private-content")
+        path = ("const char *pathname", '"/tmp/a"')
+        calls = [call("read", "8", fd, buf), call("write", "2", fd, buf),
+                 call("renameat2", "0", ("const char *oldname", '"/tmp/a"'),
+                      ("const char *newname", '"/tmp/b"')),
+                 call("unlinkat", "0", path), call("read", "0", fd, buf),
+                 call("write", "5", ("unsigned int fd", "1"), buf),
+                 call("unlink", "-1 ENOENT", path), call("read", "1", buf),
+                 call("unknown", "0", path)]
+        raw["behavior"] = {"processes": [{"process_id": 8, "module_path": "/bin/cp", "calls": calls,
+                                        "first_seen": "23:59:59.250000"}]}
+        result = report(raw)
+        self.assertEqual(result["artifacts"][0]["name"], "final.txt")
+        rows = [e for e in result["events"] if e["pid"] == 8]
+        self.assertEqual([(e["group"], e["target"]) for e in rows],
+                         [("start", "/bin/cp"), ("read", "/tmp/a"), ("write", "/tmp/a"),
+                          ("api", "/tmp/a → /tmp/b"), ("remove", "/tmp/a")])
+        self.assertEqual([e["ms"] for e in rows], [250, 2250, 2250, 2250, 2250])
+        self.assertNotIn("private-content", json.dumps(result))
+        raw["behavior"]["processes"][0]["first_seen"] = "19:30:00.000000"
+        self.assertIsNone(next(e for e in report(raw)["events"] if e["group"] == "start")["ms"])
+
+    def test_dns_question_types_survive_the_transition_from_live_to_report(self):
+        raw = json.loads(EXAMPLE)
+        raw["network"] = {"dns": [{"request": "fixture.test", "type": q}
+                                  for q in ("A", "AAAA", None, "invalid input")]}
+        rows = [event for event in report(raw)["events"] if event["group"] == "dns"]
+        self.assertEqual([event["call"] for event in rows], ["DNS A", "DNS AAAA", "DNS", "DNS"])
+
+    def test_http_pairs_only_matching_capture_records_and_retains_repeated_requests(self):
+        raw = json.loads(EXAMPLE)
+        simple = {"host": "fixture.test:8088", "method": "GET", "first_seen": 1767261601.5,
+                  "uri": "http://fixture.test:8088/one?private-content"}
+        extended = dict(simple, uri="/one?private-content", status="200")
+        raw["network"] = {"http": [simple, dict(simple, first_seen=1767261603.0)],
+                          "http_ex": [extended, dict(extended, first_seen=1767261602.0, status="404")]}
+        events = [e for e in report(raw)["events"] if e["group"] == "http"]
+        self.assertEqual([(e["ms"], e.get("http_status")) for e in events],
+                         [(1500, 200), (2000, 404), (3000, None)])
+        self.assertTrue(all(e["target"] == "fixture.test:8088/one" for e in events))
+        self.assertNotIn("private-content", json.dumps(events))
+        # Different queries can have identical redacted display text and capture time.
+        raw["network"]["http"][0]["uri"] = "http://fixture.test:8088/one?other-private-content"
+        events = [e for e in report(raw)["events"] if e["group"] == "http"]
+        self.assertEqual(len(events), 4)
+        self.assertNotIn("private-content", json.dumps(events))
+        for key in ("http", "http_ex"):
+            for row in raw["network"][key]:
+                row.pop("first_seen")
+                row["status"] = 999
+        events = [e for e in report(raw)["events"] if e["group"] == "http"]
+        self.assertEqual(len(events), 4)
+        self.assertTrue(all(e["ms"] is None and "http_status" not in e for e in events))
+
     def test_import_process_tree_files_registry_and_web(self):
         result = report()
         self.assertEqual(result["task_id"], 42)

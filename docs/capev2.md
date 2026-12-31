@@ -1,6 +1,6 @@
 # CAPEv2 in C4 Sandbox
 
-Use **Interactive** for a live desktop. Use **CAPEv2** for findings from an existing file analysis or a configured private server. CAPEv2 tasks have a progress view followed by a report. They have no desktop controls, snapshots or live guest meters. The integration uses the [upstream CAPEv2 API](https://github.com/kevoreilly/CAPEv2/blob/master/web/apiv2/urls.py) directly. C4 does not install the CAPEv2 engine.
+**CAPEv2** offers three ways to work. Import an existing report, submit a file for a report, or interact with a live Linux guest during a submission. The first two use the existing JSON format and [upstream CAPEv2 API](https://github.com/kevoreilly/CAPEv2/blob/master/web/apiv2/urls.py). Live mode requires an additional [C4 component on the CAPE host](../cape_host/README.md). The C4 controller never installs CAPEv2 or boots a second VM for a CAPE task.
 
 ![Synthetic CAPEv2 report with findings, process tree and event table](cape.png)
 
@@ -11,6 +11,18 @@ Use **Interactive** for a live desktop. Use **CAPEv2** for findings from an exis
 3. Choose **Overview**, **Signatures** or **Artifacts**. To investigate a registry event, select **Registry** on the overview, expand the event, then follow its PID when available. **History** reopens retained reports. **Download JSON** exports the selected evidence in C4's format.
 
 The import worker reads the JSON locally. It never runs the file or fetches URLs or attachments mentioned in it. An imported task ID and hash are claims from the report. Keep the original separately if you need a complete evidence record. The example uses an isolated worker with networking disabled.
+
+## Live Linux sessions
+
+![The C4 desktop and CAPEv2 telemetry from one Ubuntu guest. A harmless test form confirmed keyboard input, then fetched a local text file.](cape-live.png)
+
+1. Choose **New task → CAPEv2 → Submit to private CAPEv2** and select an environment marked **Live desktop**. Check the server's network and retention policy before uploading a file.
+2. Choose **Start live analysis**. CAPE can report a task as running while the VM is still restoring. The desktop opens after C4 checks the task number, machine and SHA-256. One viewer can interact at a time. Click inside the desktop to type or use **Send text**. The text button leaves Enter to you.
+3. Watch the process tree, **Files** and **Network** panels. The preview uses selected Linux system calls, collected file metadata and packet headers. DNS queries, TCP connection attempts and plain HTTP can appear during the run. Packet evidence without a PID stays unattributed. Counters show events and artifacts. This integration does not supply CPU or RAM meters.
+4. Use the timeline to inspect earlier activity with input disabled. **Latest** restores input. Reload to reconnect to a running task. Browser snapshots stay in the current tab and disappear on reload or when the desktop closes.
+5. After execution, C4 closes the viewer and checks the final report against the task ID and file hash. The report replaces all provisional events. Preview times describe when the host observed evidence. The report can add, consolidate or omit records and use different timestamps. A gap indicator means some live evidence may be missing.
+
+If live mode is unavailable, C4 keeps waiting for the report. It never sends the file a second time. **Stop tracking** disconnects C4 and ends local collection. CAPE can still finish the task and retain its findings.
 
 ## Configuration
 
@@ -25,7 +37,7 @@ For a private endpoint, replace the `cape` object in the catalog. This example u
     "api_url": "https://192.168.50.10/apiv2",
     "environments": [
       {"id": "review", "label": "Review desktop", "machine": "review-01", "platform": "windows", "analysis_seconds": 120},
-      {"id": "long", "label": "Longer review", "machine": "review-02", "platform": "windows", "analysis_seconds": 300}
+      {"id": "lab", "label": "Ubuntu desktop", "machine": "capelinux", "platform": "linux", "analysis_seconds": 120, "live": true}
     ],
     "deadline_seconds": 900,
     "poll_seconds": 5,
@@ -39,6 +51,7 @@ For a private endpoint, replace the `cape` object in the catalog. This example u
 | `workers` | 0–8 connector processes on the C4 controller. Each handles one import or tracks one remote submission. The private server controls its own guest capacity and queue. |
 | `api_url` | Empty for imports. For submissions use HTTPS, a private RFC 1918 IPv4 address, optional port and exactly `/apiv2`. The certificate must contain that IP in its subject alternative names. Redirects are refused. |
 | `environments` | Up to 64 ordered choices with unique IDs. The browser selects an ID. Each `machine` is one server label and `platform` can be `windows` or `linux`. Blank values delegate that selection to the server. Avoid unspecified machines on mixed-trust servers. |
+| `environments[].live` | Optional boolean, default false. Requires a private endpoint, a specific machine and `platform: linux`. Install the [host integration](../cape_host/README.md) first. Leave this off for Windows and standard report-only servers. |
 | `analysis_seconds` | Requested CAPEv2 task timeout from 30 to 3,600 seconds. Leave at least 30 seconds before the tracking deadline and budget extra time for the server queue and report processing. |
 | `deadline_seconds` | 60–7,200 seconds after dispatch for C4 to track the job. The separate `limits.queue_timeout` applies while waiting for a C4 worker. |
 | `poll_seconds` | 2–60 seconds between status requests. Check server rate limits when increasing concurrency. |
@@ -56,6 +69,7 @@ The interactive hardware, guest image and web settings apply to C4's own VMs. CA
    | `POST /apiv2/tasks/create/file/` | Exactly one ID in `data.task_ids`. C4 sends one multipart file using a generic filename with a safe extension, plus timeout and any configured machine and platform. |
    | `GET /apiv2/tasks/status/{id}/` | The state in `data`. C4 waits for `reported` after guest execution and processing. |
    | `GET /apiv2/tasks/get/report/{id}/json/` | A plain file report whose task ID and target SHA-256 match the submission. C4 discards mismatches. |
+   | `GET /apiv2/c4/live/{id}/` | Optional C4 WebSocket upgrade for live machines. Only the connector may use this route. It sends a one-task bearer proof instead of the CAPE service token. |
 
 3. Provision `cape-private/token` with the raw service token and `cape-private/ca.pem` with the trusted CA certificate bundle under the Compose project directory. On a standard Linux Docker host, use UID and GID 10001, mode 0500 for the directory and 0400 for both files. Keep the parent directory private. Never put a token in the catalog, image, shell command, Git or browser. Only the CAPEv2 worker mounts this directory, read-only. Recreate workers after credential rotation.
 4. Validate and [restart the configured stack](../README.md#network-and-startup). Select **CAPEv2 → Submit to private CAPEv2**, pick an environment, then upload an authorised harmless test file. The submission action sends a copy to your server. Verify the task number, selected guest, status changes and sample digest against the server. Check the configured network policy independently.
@@ -67,10 +81,14 @@ The interactive hardware, guest image and web settings apply to C4's own VMs. CA
 
 - **Overview** shows the available target and task metadata, score, families and target YARA rule names. Activity counters filter the event table. **Signatures** shows supplied descriptions, numeric severities and technique IDs. **Artifacts** shows dropped-file and payload metadata. C4 does not download extracted binaries.
 - **Processes** uses the reported process list or tree. **Debug** includes process, registry, system and selected API activity. **Network** can include DNS answers, HTTP(S) hosts and paths, TCP and UDP destinations and domains. **Files** includes reported operations and artifact names. Coverage depends on the server's reporting modules and guest collectors.
+- For a Linux guest, CAPEv2's optional strace processor can provide process times and file calls. **Read** and **Write** require transferred bytes and a file descriptor annotated with a path. **Delete** covers successful removals. **API calls** includes renames and opens for writing. Time-of-day values assume the guest clock matches the report clock and appear only within a known task interval. Short-lived files can be missing or empty in **Artifacts** even when a write is visible.
+- C4 matches basic and extended HTTP entries by capture time, method and destination, keeping the response status when present. An HTTP status describes the response. The process responsible for packet-level activity can still be unknown.
 - A dash indicates unavailable attribution or time. Timeline review omits untimed events until **Latest**. Selecting an overview counter restores the full timeline. **Observed** records evidence without asserting that an operation succeeded. A missing observation cannot establish that a file is safe.
 - The dashboard uses a bounded subset of fields. It omits raw arguments, extracted configuration values, HTTP headers and URL query strings. Names, paths and descriptive text can still be sensitive. Keep reports private. C4 limits the event count, normalized report size, signatures (64) and artifacts (96) and flags truncated results. The original server report may contain additional details.
 - [C4 retention](../README.md#capacity-and-retention) applies to the in-memory C4 copy. The operator's OIDC identity limits report access in C4. CAPEv2 stores its own copy under the service account and requires separate access and deletion policies.
 
 ## Verification status
 
-The repository tests exercise a synthetic report, a local API fixture and the broker. The signed-in browser check with `--cape-only` uses the synthetic import. Validate your specific CAPEv2 revision and guest configuration with a harmless end-to-end task before enabling submissions for analysts.
+The repository tests cover local API fixtures, the actual Unix socket broker, a simulated display, incremental evidence and the task lifecycle. The signed-in browser check with `--cape-only` uses a synthetic import. Use `--cape-live lab` with the desired live environment ID to submit one harmless Bash script, inspect live events, exercise reconnect and verify the export.
+
+An isolated Ubuntu 24.04 test with [CAPEv2 at dadfb441](https://github.com/kevoreilly/CAPEv2/tree/dadfb44166a7e0b5019dc5df0172a3a517996907) also verified actual mouse and keyboard input, a local DNS and HTTP request, matching captured files and report replacement. It used synthetic operator identities. Test your own guest, sign-in, isolation and retention policies before enabling submissions.

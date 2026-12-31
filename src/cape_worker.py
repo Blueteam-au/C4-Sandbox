@@ -10,6 +10,7 @@ import ssl
 import aiohttp
 
 from catalog import unique_fields
+from cape_live import LiveRelay, deny_redirect
 from cape_report import ReportError, integer, load_report, obj
 from environments import CAPE, LIMITS, MAX_FILE, REVISION, cape_environment
 
@@ -59,13 +60,15 @@ async def api(client, path, data=None):
     return result
 
 
-async def analyse(client, name, sample, environment, progress):
+async def analyse(client, name, sample, environment, progress, live=None):
     # Submit once. A connection failure does not establish whether CAPE accepted the task.
     form = aiohttp.FormData()
     extension = Path(name).suffix
     suffix = extension if re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", extension) else ".bin"
     form.add_field("file", sample, filename="sample" + suffix, content_type="application/octet-stream")
     form.add_field("timeout", str(environment["analysis_seconds"]))
+    if live:
+        live.prepare(form)
     for key in ("machine", "platform"):
         if environment[key]:
             form.add_field(key, environment[key])
@@ -82,7 +85,11 @@ async def analyse(client, name, sample, environment, progress):
         if status not in ("pending", "running", "distributed", "distributed_completed", "completed", "reported"):
             raise ReportError("CAPEv2 could not finish this task. Review it on the private server.")
         if status != previous:
+            if live and previous == "running":
+                await live.stop()
             await progress(task, status)
+            if live and status == "running":
+                live.start(client, CAPE["api_url"], task, environment["machine"], sha256(sample).hexdigest())
             previous = status
         if status == "reported":
             break
@@ -94,7 +101,7 @@ async def analyse(client, name, sample, environment, progress):
     return result
 
 
-async def process(channel, data, auth):
+async def process(channel, data, auth, live=None):
     async def progress(task, phase):
         await channel.send_json(dict(task_id=task, phase=phase))
 
@@ -104,13 +111,21 @@ async def process(channel, data, auth):
             report = load_report(sample, max_bytes=MAX_FILE, max_events=LIMITS["events"])
         else:
             token, context = auth
+            trace = aiohttp.TraceConfig()
+            trace.on_request_redirect.append(deny_redirect)
             async with (asyncio.timeout(CAPE["deadline_seconds"]),
                         aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=context), trust_env=False,
+                                              trace_configs=[trace],
                                               cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False,
                                               timeout=aiohttp.ClientTimeout(total=60, connect=10),
                                               headers={"Authorization": "Token " + token,
                                                        "Accept-Encoding": "identity"}) as client):
-                report = await analyse(client, name, sample, environment, progress)
+                try:
+                    report = await analyse(client, name, sample, environment, progress,
+                                           live if environment.get("live") else None)
+                finally:
+                    if live:
+                        await live.stop()
         await channel.send_str(json.dumps({"report": report}, ensure_ascii=False, separators=(",", ":")))
     except ReportError as error:
         await channel.send_json(dict(error=str(error)))
@@ -122,8 +137,9 @@ async def process(channel, data, auth):
 
 async def run(channel, auth):
     data = await channel.receive_bytes()
-    job = asyncio.create_task(process(channel, data, auth))
-    closed = asyncio.create_task(channel.receive())
+    live = LiveRelay(channel)
+    job = asyncio.create_task(process(channel, data, auth, live))
+    closed = asyncio.create_task(live.controls())
     try:
         await asyncio.wait((job, closed), return_when=asyncio.FIRST_COMPLETED)
         if job.done():

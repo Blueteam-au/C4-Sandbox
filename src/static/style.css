@@ -543,6 +543,8 @@ dd { overflow-wrap: anywhere; }
 #cape-counts span { flex: 1; display: flex; gap: 8px; align-items: center; justify-content: center; font-weight: 600; color: var(--ice); }
 #cape-counts b { font-size: 1.15rem; color: var(--mint); }
 #cape-counts span + span { border-left: var(--line); }
+#strip.live { background: #075763; color: #d7fffa; }
+#strip.live::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--mint); margin-right: 6px; }
 .result.observed { color: var(--ice); background: #105981; }
 #process-stats > :last-child .legend-registry::before { background: var(--amber); }
 #cape-board {
