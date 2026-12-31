@@ -93,7 +93,7 @@ class ComposeTests(unittest.TestCase):
         stack = compose("compose.cape-windows.yml")
         cape = stack["services"]["cape"]
         self.assertIn("./windows:/app/windows:ro", cape["volumes"])
-        self.assertIn("cape-work:/work", cape["volumes"])
+        self.assertIn("./cape-work:/work", cape["volumes"])
         self.assertIn("${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro",
                       cape["volumes"])
         base = compose("compose.cape-managed.yml")["services"]["cape"]
@@ -104,6 +104,6 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(cape["tmpfs"], ["/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777"])
         self.assertFalse(any(str(entry).startswith("/work:") for entry in cape["tmpfs"]))
         self.assertEqual(cape["pids_limit"], 256)
-        self.assertEqual(stack["volumes"], {"cape-work": None})
+        self.assertNotIn("volumes", stack)
         for key in ("ports", "privileged", "network_mode"):
             self.assertNotIn(key, cape)
