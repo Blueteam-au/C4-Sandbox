@@ -13,6 +13,7 @@ import signal
 
 import aiohttp
 
+import cape_windows
 from cape_report import ReportError, load_report
 from catalog import Settings, SETTING_KEYS
 from environments import CAPE, CONFIG, LIMITS, PROFILES, cape_task_fields
@@ -41,6 +42,7 @@ def prepare(name, sample, entry, verifier):
     managed = CAPE["managed"]
     link = IPv4Network(managed["control_cidr"])
     machine = entry["machine"]
+    platform = entry["platform"]
     # Fail closed if this worker already contains a previous job.
     for directory in ("input", "conf", "log", "sockets", "storage/analyses", "storage/binaries"):
         (WORK / directory).mkdir(parents=True)
@@ -84,17 +86,23 @@ interface = c4ctl
 
 [{machine}]
 label = {machine}
-platform = linux
+platform = {platform}
 arch = x64
 ip = {link[2]}
 interface = c4ctl
 """)
-    desktop = dict(display=str(WORK / "display"), ip=str(link[2]),
-                   capture_ip=str(IPv4Network(CONFIG["linux"]["guest_cidr"])[15]),
-                   http_ports=[port for port in CONFIG["web"]["tcp_ports"] if port == 80])
+    if platform == "windows":
+        desktop = dict(cape_windows.prepare_job(name, sample, entry, verifier, work=WORK),
+                       platform="windows")
+    else:
+        desktop = dict(display=str(WORK / "display"), ip=str(link[2]),
+                       capture_ip=str(IPv4Network(CONFIG["linux"]["guest_cidr"])[15]),
+                       http_ports=[port for port in CONFIG["web"]["tcp_ports"] if port == 80])
     bridge = dict(owner_id=1, socket_dir=str(WORK / "sockets"), poll_ms=managed["poll_ms"],
                   max_events=LIMITS["events"], machines={machine: desktop})
     (WORK / "bridge.json").write_text(json.dumps(bridge))
+    if platform == "windows":
+        return
     # Only the agent is added to the initramfs. CAPEv2 transfers the actual file
     # to this guest after boot, keeping submission, preview and report on one task.
     with (WORK / "ramdisk").open("wb") as output:
@@ -130,38 +138,55 @@ async def cape_process(stage, *arguments):
 
 
 async def analyse_managed(name, sample, entry, progress, live):
-    prepare(name, sample, entry, live.verifier)
-    async with cape_process("submission", "c4_submit.py"):
-        pass
-    task = int((WORK / "task").read_text())
-    if not 0 < task <= 0xffffffff:
-        raise ReportError("Invalid managed CAPEv2 task number.")
-    await progress(task, "pending")
-    digest = sha256(sample).hexdigest()
-    (WORK / "vm.json").write_text(json.dumps(vm_command(entry, task)))
-    socket = WORK / "sockets" / f"task-{task}" / "stream.sock"
-    async with cape_process("analysis", "cuckoo.py", "-m", "1") as scheduler:
-        while scheduler.returncode is None and not (WORK / "display").is_socket():
-            await asyncio.sleep(0.1)
-        await progress(task, "running")
-        for _ in range(50):
-            if socket.is_socket() or scheduler.returncode is not None:
-                break
-            await asyncio.sleep(0.1)
-        async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket))) as client:
-            try:
-                live.start(client, "http://cape/apiv2", task, entry["machine"], digest)
-                await scheduler.wait()
-            finally:
-                await live.stop()
-    await progress(task, "completed")
-    async with cape_process("guest verification", "c4_submit.py", str(task)):
-        pass
-    async with cape_process("reporting", "utils/process.py", "-r", str(task)):
-        pass
-    await progress(task, "reported")
-    path = WORK / "storage" / "analyses" / str(task) / "reports" / "report.json"
-    limit = CAPE["report_mib"] << 20
-    if not path.is_file() or path.stat().st_size > limit:
-        raise ReportError("Managed CAPEv2 report is missing or exceeds the configured size limit.")
-    return load_report(path.read_bytes(), max_bytes=limit, max_events=LIMITS["events"], task_id=task, sha256=digest)
+    platform = entry["platform"]
+    swtpm = None
+    try:
+        prepare(name, sample, entry, live.verifier)
+        async with cape_process("submission", "c4_submit.py"):
+            pass
+        task = int((WORK / "task").read_text())
+        if not 0 < task <= 0xffffffff:
+            raise ReportError("Invalid managed CAPEv2 task number.")
+        await progress(task, "pending")
+        digest = sha256(sample).hexdigest()
+        if platform == "windows":
+            windows = CAPE["managed"]["windows"]
+            image = windows["images"][windows["profiles"][entry["profile"]]["image"]]
+            if image.get("tpm"):
+                swtpm = cape_windows.start_swtpm(WORK / "windows-guest")
+        else:
+            (WORK / "vm.json").write_text(json.dumps(vm_command(entry, task)))
+        socket = WORK / "sockets" / f"task-{task}" / "stream.sock"
+        try:
+            async with cape_process("analysis", "cuckoo.py", "-m", "1") as scheduler:
+                while scheduler.returncode is None and not (WORK / "display").is_socket():
+                    await asyncio.sleep(0.1)
+                await progress(task, "running")
+                for _ in range(50):
+                    if socket.is_socket() or scheduler.returncode is not None:
+                        break
+                    await asyncio.sleep(0.1)
+                async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket))) as client:
+                    try:
+                        live.start(client, "http://cape/apiv2", task, entry["machine"], digest)
+                        await scheduler.wait()
+                    finally:
+                        await live.stop()
+            await progress(task, "completed")
+            async with cape_process("guest verification", "c4_submit.py", str(task)):
+                pass
+            async with cape_process("reporting", "utils/process.py", "-r", str(task)):
+                pass
+            await progress(task, "reported")
+            path = WORK / "storage" / "analyses" / str(task) / "reports" / "report.json"
+            limit = CAPE["report_mib"] << 20
+            if not path.is_file() or path.stat().st_size > limit:
+                raise ReportError("Managed CAPEv2 report is missing or exceeds the configured size limit.")
+            return load_report(path.read_bytes(), max_bytes=limit, max_events=LIMITS["events"],
+                               task_id=task, sha256=digest)
+        finally:
+            if swtpm is not None:
+                cape_windows.stop_swtpm(swtpm)
+    finally:
+        if platform == "windows":
+            cape_windows.cleanup_work()

@@ -9,10 +9,11 @@ import ssl
 
 import aiohttp
 
-from catalog import unique_fields
+import cape_windows
+from catalog import unique_fields, uses_local_windows
 from cape_live import LiveRelay, deny_redirect
 from cape_report import ReportError, integer, load_report, obj
-from environments import CAPE, LIMITS, MAX_FILE, REVISION, cape_environment, cape_task_fields
+from environments import CAPE, CONFIG, LIMITS, MAX_FILE, REVISION, cape_environment, cape_task_fields
 
 
 def decode_request(data):
@@ -161,6 +162,9 @@ async def run(channel, auth):
 
 
 async def main():
+    if uses_local_windows(CONFIG):
+        cape_windows.cleanup_work()
+        cape_windows.verify_guest_images()
     auth = credentials() if CAPE["api_url"] else None
     async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path="/cape-broker/worker.sock")) as client:
         async with client.ws_connect("http://broker/v1?revision=" + REVISION, heartbeat=15,

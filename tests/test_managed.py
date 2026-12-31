@@ -1,14 +1,23 @@
 """One disposable Linux CAPEv2 worker per slot on the C4 sandbox host."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 import json
 from pathlib import Path
+import socket
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import yaml
 
+import cape_worker
+from cape_report import ReportError
+from cape_windows import cleanup_work
 from cape_worker import decode_request
+from cape_managed import analyse_managed, prepare
 from catalog import catalog
 from environments import CAPE, CONFIG, PROFILES, cape_environment, compose_env, encode_job
 from jobs import Pool
@@ -28,6 +37,65 @@ def managed_config():
     config = deepcopy(CONFIG)
     config["cape"].update(workers=1, managed=deepcopy(MANAGED), environments=[deepcopy(ENTRY)])
     return config
+
+
+WINDOWS_ENTRY = dict(id="c4-windows", label="C4 Windows", machine="win11", platform="windows", live=True,
+                     run=dict(duration=[120], network=["web", "offline"]), analysis_seconds=120,
+                     profile="windows-11-cape")
+WINDOWS_SETTINGS = dict(duration=120, network="web", package="auto", arguments="", enforce_timeout=True,
+                        procdump=False, vcpus=2, memory_mib=4096, resolution="1280x720")
+
+
+def windows_managed_config():
+    config = deepcopy(CONFIG)
+    managed = deepcopy(MANAGED)
+    managed["windows"] = {
+        "license": {"key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "kms": "kms.example.test:1688", "activate": False},
+        "images": {
+            "server": {"path": "/app/windows/server.qcow2", "sha256": "a" * 64, "kind": "server",
+                       "firmware": "uefi", "secure_boot": False, "tpm": False, "disk_gib": 64},
+            "client": {"path": "/app/windows/client.qcow2", "sha256": "b" * 64, "kind": "client",
+                       "firmware": "uefi", "secure_boot": True, "tpm": True, "disk_gib": 80},
+        },
+        "profiles": {
+            "windows-server-2025-cape": {
+                "label": "Windows Server 2025", "image": "server", "vcpus": [2], "memory_mib": [4096],
+                "resolution": ["1280x720"], "duration": [120], "boot_timeout": 300, "network": "web",
+            },
+            "windows-11-cape": {
+                "label": "Windows 11", "image": "client", "vcpus": [2], "memory_mib": [4096],
+                "resolution": ["1280x720"], "duration": [120], "boot_timeout": 420, "network": "web",
+            },
+        },
+    }
+    config["cape"].update(workers=1, managed=managed, environments=[deepcopy(WINDOWS_ENTRY)])
+    return config
+
+
+def windows_profiles():
+    return {
+        name: SimpleNamespace(id=name, pool="windows-cape", image=row["image"], network=row["network"],
+                              boot_timeout=row["boot_timeout"])
+        for name, row in windows_managed_config()["cape"]["managed"]["windows"]["profiles"].items()
+    }
+
+
+class FakeSession:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+
+def display_socket(work):
+    path = work / "display"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    return server
 
 
 class ManagedTests(TestCase):
@@ -135,3 +203,211 @@ class ManagedTests(TestCase):
             catalog(config)
         config["cape"]["environments"][0]["run"]["network"] = ["offline"]
         catalog(config)
+
+    def test_windows_prepare_writes_platform_bridge_and_uses_windows_backend(self):
+        config = windows_managed_config()
+        entry = deepcopy(WINDOWS_ENTRY) | {"settings": dict(WINDOWS_SETTINGS)}
+        with TemporaryDirectory() as temp:
+            work = Path(temp)
+            desktop = {"display": str(work / "windows-guest" / "display"), "ip": "192.168.119.2",
+                       "capture_ip": "10.0.2.15", "http_ports": [80], "platform": "windows"}
+
+            def fake_prepare_job(name, sample, entry_arg, verifier, *, work=Path("/work"), **kwargs):
+                # Task 3 writes the QEMU command into vm.json; Task 4 must not overwrite it.
+                (work / "vm.json").write_text('["qemu-system-x86_64"]')
+                return desktop
+
+            with (
+                patch("cape_managed.WORK", work),
+                patch.dict(CAPE, config["cape"]),
+                patch("cape_managed.PROFILES", windows_profiles()),
+                patch("cape_windows.verify_guest_images") as verify,
+                patch("cape_windows.prepare_job", side_effect=fake_prepare_job) as prepare_job,
+            ):
+                prepare("sample.bin", b"payload", entry, "c4live-example")
+            prepare_job.assert_called_once_with("sample.bin", b"payload", entry, "c4live-example", work=work)
+            self.assertFalse(verify.called)
+            c4 = (work / "conf/c4.conf").read_text()
+            self.assertIn("[win11]", c4)
+            self.assertIn("platform = windows", c4)
+            self.assertIn("ip = 192.168.119.2", c4)
+            cuckoo = (work / "conf/cuckoo.conf").read_text()
+            self.assertIn("ip = 192.168.119.1", cuckoo)
+            self.assertIn("port = 2042", cuckoo)
+            bridge = json.loads((work / "bridge.json").read_text())
+            self.assertEqual(bridge["machines"]["win11"], desktop)
+            self.assertEqual(bridge["machines"]["win11"]["platform"], "windows")
+            self.assertEqual(bridge["machines"]["win11"]["display"], desktop["display"])
+            self.assertEqual(bridge["machines"]["win11"]["ip"], desktop["ip"])
+            self.assertEqual(bridge["machines"]["win11"]["capture_ip"], desktop["capture_ip"])
+            self.assertEqual(bridge["machines"]["win11"]["http_ports"], [80])
+            self.assertEqual((work / "vm.json").read_text(), '["qemu-system-x86_64"]')
+            cleanup_work(work)
+            self.assertTrue(work.is_dir())
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_windows_worker_starts_cleanup_and_verifies_images(self):
+        config = windows_managed_config()
+        events = []
+
+        class Session(FakeSession):
+            def ws_connect(self, *args, **kwargs):
+                events.append("connect")
+
+                class Channel(FakeSession):
+                    pass
+
+                return Channel()
+
+        async def fake_run(channel, auth):
+            events.append("run")
+
+        with (
+            patch("cape_worker.CONFIG", config),
+            patch("cape_windows.cleanup_work", side_effect=lambda: events.append("cleanup")) as cleanup,
+            patch("cape_windows.verify_guest_images", side_effect=lambda: events.append("verify")) as verify,
+            patch("cape_worker.aiohttp.ClientSession", Session),
+            patch("cape_worker.run", fake_run),
+        ):
+            asyncio.run(cape_worker.main())
+        self.assertEqual(events, ["cleanup", "verify", "connect", "run"])
+        cleanup.assert_called_once_with()
+        verify.assert_called_once_with()
+
+        events.clear()
+        with (
+            patch("cape_worker.CONFIG", config),
+            patch("cape_windows.cleanup_work", side_effect=lambda: events.append("cleanup")) as cleanup,
+            patch("cape_windows.verify_guest_images", side_effect=ValueError("stale")) as verify,
+            patch("cape_worker.aiohttp.ClientSession") as session,
+            patch("cape_worker.run", fake_run),
+        ):
+            with self.assertRaises(ValueError):
+                asyncio.run(cape_worker.main())
+        self.assertEqual(events, ["cleanup"])
+        session.assert_not_called()
+        cleanup.assert_called_once_with()
+        verify.assert_called_once_with()
+
+    def test_windows_analyse_starts_and_stops_swtpm_and_cleans_failed_job(self):
+        config = windows_managed_config()
+        for profile, tpm, started in (("windows-11-cape", True, 1), ("windows-server-2025-cape", False, 0)):
+            with self.subTest(profile=profile), TemporaryDirectory() as temp:
+                work = Path(temp)
+                (work / "task").write_text("42")
+                (work / "sockets" / "task-42").mkdir(parents=True)
+                (work / "vm.json").write_text('["from-prepare-job"]')
+                display = display_socket(work)
+                events = []
+                swtpm_process = MagicMock()
+                scheduler = SimpleNamespace(
+                    returncode=1,
+                    wait=AsyncMock(side_effect=ReportError("Managed CAPEv2 failed during analysis.")),
+                )
+
+                @asynccontextmanager
+                async def fake_process(stage, *arguments):
+                    events.append(("stage", stage))
+                    yield scheduler if stage == "analysis" else None
+
+                class Session(FakeSession):
+                    pass
+
+                live = SimpleNamespace(verifier="c4live-example", start=MagicMock(), stop=AsyncMock())
+                entry = deepcopy(WINDOWS_ENTRY) | {"profile": profile, "settings": dict(WINDOWS_SETTINGS)}
+
+                async def progress(*args):
+                    pass
+
+                try:
+                    with (
+                        patch("cape_managed.WORK", work),
+                        patch.dict(CAPE, config["cape"]),
+                        patch("cape_managed.prepare") as prepare_mock,
+                        patch("cape_managed.cape_process", fake_process),
+                        patch("cape_managed.aiohttp.ClientSession", Session),
+                        patch("cape_managed.cape_windows.start_swtpm",
+                              side_effect=lambda job_dir: events.append(("swtpm-start", job_dir)) or swtpm_process
+                              ) as start_swtpm,
+                        patch("cape_managed.cape_windows.stop_swtpm",
+                              side_effect=lambda process: events.append(("swtpm-stop", process))) as stop_swtpm,
+                        patch("cape_managed.cape_windows.cleanup_work",
+                              side_effect=lambda: events.append(("cleanup",))) as cleanup_work_mock,
+                    ):
+                        with self.assertRaises(ReportError):
+                            asyncio.run(analyse_managed("sample.bin", b"payload", entry, progress, live))
+                finally:
+                    display.close()
+
+                prepare_mock.assert_called_once_with("sample.bin", b"payload", entry, "c4live-example")
+                self.assertEqual(start_swtpm.call_count, started)
+                if tpm:
+                    start_swtpm.assert_called_once_with(work / "windows-guest")
+                    stop_swtpm.assert_called_once_with(swtpm_process)
+                    self.assertLess(events.index(("swtpm-start", work / "windows-guest")),
+                                    events.index(("stage", "analysis")))
+                    self.assertLess(events.index(("swtpm-start", work / "windows-guest")),
+                                    events.index(("swtpm-stop", swtpm_process)))
+                    self.assertLess(events.index(("swtpm-stop", swtpm_process)),
+                                    events.index(("cleanup",)))
+                else:
+                    stop_swtpm.assert_not_called()
+                cleanup_work_mock.assert_called_once_with()
+                self.assertEqual(events[-1], ("cleanup",))
+                self.assertEqual((work / "vm.json").read_text(), '["from-prepare-job"]')
+
+    def test_windows_analyse_reads_report_before_cleanup(self):
+        config = windows_managed_config()
+        with TemporaryDirectory() as temp:
+            work = Path(temp)
+            (work / "task").write_text("42")
+            (work / "sockets" / "task-42").mkdir(parents=True)
+            report = work / "storage" / "analyses" / "42" / "reports" / "report.json"
+            report.parent.mkdir(parents=True)
+            report.write_bytes(b'{"report": true}')
+            display = display_socket(work)
+            events = []
+            scheduler = SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
+
+            @asynccontextmanager
+            async def fake_process(stage, *arguments):
+                events.append(("stage", stage))
+                yield scheduler if stage == "analysis" else None
+
+            class Session(FakeSession):
+                pass
+
+            def fake_load(data, **kwargs):
+                events.append(("report", data))
+                return {"loaded": True}
+
+            live = SimpleNamespace(verifier="c4live-example", start=MagicMock(), stop=AsyncMock())
+            entry = deepcopy(WINDOWS_ENTRY) | {"profile": "windows-server-2025-cape",
+                                               "settings": dict(WINDOWS_SETTINGS)}
+
+            async def progress(*args):
+                pass
+
+            try:
+                with (
+                    patch("cape_managed.WORK", work),
+                    patch.dict(CAPE, config["cape"]),
+                    patch("cape_managed.prepare"),
+                    patch("cape_managed.cape_process", fake_process),
+                    patch("cape_managed.aiohttp.ClientSession", Session),
+                    patch("cape_managed.load_report", side_effect=fake_load),
+                    patch("cape_managed.cape_windows.start_swtpm") as start_swtpm,
+                    patch("cape_managed.cape_windows.stop_swtpm") as stop_swtpm,
+                    patch("cape_managed.cape_windows.cleanup_work",
+                          side_effect=lambda: events.append(("cleanup",))) as cleanup_work_mock,
+                ):
+                    result = asyncio.run(analyse_managed("sample.bin", b"payload", entry, progress, live))
+            finally:
+                display.close()
+
+            self.assertEqual(result, {"loaded": True})
+            self.assertIn(("report", b'{"report": true}'), events)
+            self.assertLess(events.index(("report", b'{"report": true}')), events.index(("cleanup",)))
+            cleanup_work_mock.assert_called_once_with()
+            start_swtpm.assert_not_called()
+            stop_swtpm.assert_not_called()
