@@ -61,7 +61,7 @@ RUN git apply /tmp/managed.patch
 FROM runtime AS cape-managed
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3-dpkt ca-certificates nftables iproute2 util-linux libmagic1 libfuzzy2 libpq5 qemu-system-x86 \
-    seabios file libglib2.0-0t64 tshark \
+    qemu-utils ovmf swtpm genisoimage seabios file libglib2.0-0t64 tshark \
     && rm -rf /var/lib/apt/lists/* && groupadd -g 10001 cape && useradd -u 10001 -g cape -d /work cape
 COPY --from=cape-build /opt/ /opt/
 COPY --chmod=0644 src/catalog.py src/environments.py src/cape_report.py src/cape_live.py src/cape_worker.py \
