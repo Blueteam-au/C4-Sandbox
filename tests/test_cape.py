@@ -119,6 +119,45 @@ class ReportTests(unittest.TestCase):
         self.assertEqual({e["group"] for e in events if e["kind"] == "network"}, {"dns", "http", "tcp", "udp"})
         self.assertTrue(all(e["ms"] is None and e["pid"] is None for e in events if e["kind"] == "network"))
 
+    def test_windows_report_projects_process_file_registry_and_network(self):
+        path = ROOT / "tests/fixtures/cape_windows_report.json"
+        raw = json.loads(path.read_text())
+        self.assertEqual(raw["info"]["id"], 7)
+        self.assertEqual(raw["info"]["machine"]["platform"], "windows")
+        self.assertEqual(raw["target"]["file"]["sha256"], "c" * 64)
+        result = report(path.read_bytes(), task_id=7, sha256="c" * 64)
+        self.assertEqual(result["platform"], "windows")
+        self.assertEqual(result["task_id"], 7)
+        self.assertEqual(result["sha256"], "c" * 64)
+        self.assertFalse(result["truncated"])
+        events = result["events"]
+        self.assertTrue(any(e["kind"] == "process" and e["group"] == "start" and e["call"] == "Process"
+                            and e["target"].endswith("sample.exe") for e in events))
+        self.assertTrue(any(e["kind"] == "file" and e["group"] == "api"
+                            and e["target"].endswith("drop.txt") for e in events))
+        self.assertTrue(any(e["kind"] == "registry" and e["group"] == "api"
+                            and e["target"] == "HKCU\\Software\\Test" for e in events))
+        self.assertTrue(any(e["kind"] == "network" and e["group"] == "api"
+                            and e["target"] == "203.0.113.5" for e in events))
+        self.assertTrue(any(e["kind"] == "network" and e["group"] == "dns" for e in events))
+        self.assertTrue(any(e["kind"] == "network" and e["group"] == "http" for e in events))
+        self.assertTrue(any(e["kind"] == "file" and e["group"] == "artifact" for e in events))
+        self.assertTrue(result["signatures"])
+        self.assertTrue(result["artifacts"])
+        output = json.dumps(result).lower()
+        self.assertNotIn("secret", output)
+        self.assertNotIn("cmd.exe /c", output)
+        bounded = report(path.read_bytes(), max_events=3)
+        self.assertTrue(bounded["truncated"])
+        self.assertLessEqual(len(bounded["events"]), 3)
+        for options in ({"task_id": 8}, {"sha256": "d" * 64}):
+            with self.assertRaises(ReportError):
+                report(path.read_bytes(), **options)
+        oversized = deepcopy(raw)
+        oversized["behavior"]["processes"][0]["calls"] = [
+            {"category": "unknown", "api": "Noop", "arguments": []}] * 10001
+        self.assertTrue(report(oversized, max_events=20000)["truncated"])
+
     def test_exclude_sensitive_fields_and_keep_rule_names(self):
         raw = json.loads(EXAMPLE)
         raw["CAPE"] = {"configs": [{"Demo": {"key": "sensitive-value"}}],

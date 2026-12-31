@@ -1,0 +1,132 @@
+{
+  "info": {
+    "id": 7,
+    "category": "file",
+    "version": "Synthetic Windows fixture",
+    "started": "2026-01-01 10:00:00",
+    "duration": 45,
+    "package": "exe",
+    "machine": {
+      "platform": "windows"
+    }
+  },
+  "target": {
+    "file": {
+      "name": "sample.exe",
+      "size": 1234,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "type": "PE32 executable"
+    }
+  },
+  "behavior": {
+    "processes": [
+      {
+        "process_id": 320,
+        "parent_id": 0,
+        "module_path": "C:\\Sandbox\\sample.exe",
+        "first_seen": "2026-01-01 10:00:01,000",
+        "calls": [
+          {
+            "timestamp": "2026-01-01 10:00:03,125",
+            "category": "filesystem",
+            "api": "CreateFileW",
+            "arguments": [
+              {
+                "name": "FileName",
+                "value": "C:\\Sandbox\\drop.txt"
+              },
+              {
+                "name": "RawCommand",
+                "value": "C:\\Windows\\System32\\cmd.exe /c secret"
+              }
+            ]
+          },
+          {
+            "timestamp": "2026-01-01 10:00:04,000",
+            "category": "registry",
+            "api": "RegSetValueExW",
+            "arguments": [
+              {
+                "name": "FullName",
+                "value": "HKCU\\Software\\Test"
+              }
+            ]
+          },
+          {
+            "timestamp": "2026-01-01 10:00:05,000",
+            "category": "network",
+            "api": "connect",
+            "arguments": [
+              {
+                "name": "IpAddress",
+                "value": "203.0.113.5"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "process_id": 824,
+        "parent_id": 320,
+        "module_path": "C:\\Sandbox\\child.exe",
+        "first_seen": "2026-01-01 10:00:02,000",
+        "calls": []
+      }
+    ],
+    "summary": {
+      "files": [
+        "C:\\Sandbox\\drop.txt"
+      ]
+    }
+  },
+  "network": {
+    "dns": [
+      {
+        "request": "fixture.test",
+        "type": "A",
+        "answers": [
+          {
+            "type": "A",
+            "data": "203.0.113.5"
+          }
+        ]
+      }
+    ],
+    "http": [
+      {
+        "method": "GET",
+        "host": "fixture.test",
+        "uri": "http://fixture.test/index.html?token=secret"
+      }
+    ],
+    "tcp": [
+      {
+        "dst": "203.0.113.5",
+        "dport": 443
+      }
+    ]
+  },
+  "dropped": [
+    {
+      "name": "drop.txt",
+      "size": 12,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "type": "ASCII text"
+    }
+  ],
+  "signatures": [
+    {
+      "name": "windows_fixture_file_drop",
+      "description": "The synthetic Windows fixture wrote a text file.",
+      "severity": 2,
+      "ttps": [
+        "T1105"
+      ]
+    },
+    {
+      "name": "windows_fixture_registry_write",
+      "description": "The synthetic Windows fixture wrote a registry key.",
+      "severity": 1
+    }
+  ]
+}
