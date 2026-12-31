@@ -17,6 +17,66 @@ The default catalog runs a disposable CAPEv2 worker on the C4 Sandbox host. Use 
 
 **End analysis** stops a managed job and discards the guest. It does not generate a completed report. **Cancel** removes a queued job. A live connection failure leaves report processing active. C4 never retries the file automatically. An external service uses **Stop tracking**, which leaves its accepted task under that server's control.
 
+## Managed Windows guests
+
+When the catalog includes a `cape.managed.windows` block and one or more Windows environments, **New task → CAPEv2 → Run a file** also offers **Windows Server 2025** and **Windows 11**. Both managed Windows environments must set `live: true`. The example catalog exposes Windows Server 2025 (web or offline runs) and Windows 11 (offline runs only). Choose an authorised executable or script, review **Run settings**, then **Start live analysis**.
+
+- **Live desktop**: QEMU exposes the guest display on a per-task Unix VNC socket. The browser attaches through the same noVNC path as Linux, so keyboard, mouse, **Send text**, snapshots, timeline pause/resume and reload reconnect work while CAPE runs. For Windows 11 the firmware and TPM boot screen appears first.
+- **Live events**: CAPE's Windows monitor streams process, file and network records to the result server as per-PID `.bson` logs in the task directory. C4 tails those logs and projects process starts and file/network API calls into the existing event table, and reads DNS/TCP/HTTP from the host-side `dump.pcap` for web runs. Registry and unsupported records stay out of the live preview. Log rotation gaps, malformed records or `.protobuf` logs set the capture-gap flag rather than guessing fields.
+- **Report replacement**: the live preview is observed activity only. When CAPE finishes, C4 verifies the report against the task ID and submitted SHA-256 and replaces the preview with the processed Windows report, which can include registry, signature and artifact evidence. Counts can change because the report processes the full trace.
+- **Network**: offline runs attach only the private control link and have no web adapter or default route. Web runs add a host-side user-mode adapter captured to the pcap; policy deny rules still apply. Windows 11 images require UEFI, Secure Boot and TPM in the image manifest, and a catalog that violates that is rejected before launch.
+- **Cancellation and timeout**: **End analysis**, **Cancel**, timeout or worker loss stops QEMU and swtpm with the worker. A worker killed hard can leave its per-job overlay and TPM state on `cape-work` until the replacement worker starts and clears `/work`; check disk usage if workers are repeatedly killed.
+
+### Image preparation and staging
+
+Base images are never downloaded, built or committed by this repository. Prepare Windows Server 2025 and Windows 11 from licensed media on an isolated workstation with the offline recipe in [guest/windows/README.md](../guest/windows/README.md). Images are unactivated, with no baked product key, site addresses, keys or samples. Licensing is applied per job from the catalog's public `cape.managed.windows.license` block, carried in the read-only `C4SEED` CD.
+
+Stage the compressed qcow2 files on the host in `/var/lib/c4-sandbox/windows/` as root-owned regular files with mode `0444` in a root-owned directory with mode `0711`:
+
+```sh
+sudo install -d -o root -g root -m 0711 /var/lib/c4-sandbox/windows
+sudo install -o root -g root -m 0444 windows-server-2025-cape.qcow2 /var/lib/c4-sandbox/windows/
+sudo install -o root -g root -m 0444 windows-11-cape.qcow2 /var/lib/c4-sandbox/windows/
+sha256sum /var/lib/c4-sandbox/windows/*.qcow2
+```
+
+Copy each SHA-256 into `cape.managed.windows.images.<name>.sha256` in the catalog, then verify and write the manifest:
+
+```sh
+C4_ENVIRONMENTS_FILE=environments.json PYTHONPATH=src \
+  python3 -m environments --verify-images /var/lib/c4-sandbox/windows
+```
+
+The directory must be a real non-group/world-writable directory, and each image must be a regular non-writable file matching the catalog hash. The command writes a root-owned `0444` `.verified.json` manifest recording the catalog revision and each image's name, size and SHA-256. Workers verify the manifest revision, file type, permissions and size at startup without rehashing multi-gigabyte images, and refuse to start if the manifest is missing, stale or mismatched. Re-run `--verify-images` after changing an image, its catalog hash or the catalog revision. The Ansible deployment runs the same verification during `configure`, so re-running `configure` repairs a stale manifest.
+
+### Licensing bootstrap
+
+`cape.managed.windows.license` is optional public configuration with bounded validation:
+
+```json
+"license": {
+  "key": "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX",
+  "kms": "kms.example.internal:1688",
+  "activate": false
+}
+```
+
+At boot the `C4Agent` scheduled task in the guest applies `key` with `slmgr.vbs /ipk`, `kms` with `/skms` and, only when `activate` is `true`, `/ato`. Each step has a bounded timeout (30 seconds), runs hidden, and logs only a generic local failure line. License failures never block the CAPE agent or the analysis. The key and command output are never sent to the live channel, saved in reports or baked into the base image, and the seed CD is removed with the per-job directory. Treat the values as public site configuration, not secrets.
+
+### Capacity and disk budget
+
+A Windows-capable catalog must set `cape.workers` to `1`: the disk-backed worker shares fixed `/work` paths and a second replica would collide. Size the shared `cape.managed` worker for the largest Windows profile plus overhead: the example uses 4 vCPUs and 12,288 MiB memory, with profiles up to 4 vCPUs and 8,192 MiB, and `max(memory_mib) + 2048 <= worker_memory_mib`. Scratch is disk-backed on the `cape-work` named volume.
+
+Plan disk on the host for both compressed base images, Docker layers, and at most one sparse per-job overlay per run (the example declares 64 GiB for Server 2025 and 80 GiB for Windows 11). Before creating an overlay the worker checks free space on `/work` and rejects the job if `disk_gib + 8 GiB` does not fit. The worker exits after one job and clears its job directory, including overlay, OVMF variables, swtpm state, seed, sample, database, logs, reports and pcap; Linux jobs on the same volume are cleared on the next worker startup. The reference Backbone sizing is a 250 GiB root disk. Increase capacity only after measuring image sizes and real overlay consumption.
+
+### Cleanup, retention and rollback
+
+Managed Windows reports follow the same [C4 retention](../README.md#capacity-and-retention) as Linux: bounded in memory, private to the submitting operator, evicted after 30 minutes or the newest 64. The worker removes job state after each Windows job and at startup. On teardown, `docker compose --env-file .env --env-file .runtime.env down -v` removes the `cape-work` named volume (and with it any stale overlays or state); `down` without `-v` leaves it. To roll back Windows support, drain CAPEv2 jobs, remove the Windows `cape.environments[]` entries and the `cape.managed.windows` block (or restore the previous catalog and pin), regenerate `.runtime.env`, rebuild/recreate services, and optionally delete the staged images and `.verified.json` from `/var/lib/c4-sandbox/windows/`. Linux managed CAPEv2 and Interactive Windows EC2 are unaffected.
+
+### Privacy and live limitations
+
+Live Windows projection is intentionally narrower than the final report. It shows process starts and bounded file/network API names with paths and destination hosts or addresses, plus DNS/TCP/HTTP metadata from the host-side pcap. It does not show raw command lines, URL query strings, HTTP headers, request/response bodies, raw memory buffers, credentials or registry values. File paths, names and process/module paths can still be sensitive. The live preview attributes network events from the pcap only where time and destination match; the responsible process may remain unknown, and an observed call does not prove success. Malformed or unsupported logs and pcap records produce a gap flag; a quiet preview cannot establish that a file is safe. Keep exported reports private and use benign inputs while evaluating the service.
+
 ## Open a report
 
 1. Sign in and choose **New task → CAPEv2 → Open an existing report → Open example** to view [synthetic data](../src/static/cape-example.json). This runs no sample.
@@ -32,6 +92,7 @@ Edit the [catalog](../environments.example.json) selected by [C4_ENVIRONMENTS_FI
 | Mode | Catalog |
 | --- | --- |
 | Managed Linux | Keep `cape.managed`, an empty `api_url`, at least one Linux worker and one or more live environments with a Linux `profile`. |
+| Managed Linux and Windows | As above, plus `cape.managed.windows` with staged image hashes and profiles, one or more live `platform: windows` environments, and `cape.workers` set to 1. The `cape-work` volume replaces the Linux `/work` tmpfs. |
 | Import only | Remove `managed`, set `api_url` to an empty string and `environments` to `[]`. Keep a positive worker count. This mode disables worker networking. |
 | External | Replace the entire `cape` section with the [private service settings](#external-configuration). |
 
@@ -66,7 +127,7 @@ The worker needs `/dev/kvm` and `/dev/net/tun`. Its bootstrap configures a priva
 
 `cape.managed` pins a full upstream Git revision and sets a private non-overlapping /30 control link, result server port, live polling interval, worker CPUs, memory and scratch limits. The [image](../Dockerfile) uses CAPE's locked dependencies and applies the two reviewed patches in [cape_host](../cape_host). The guest package list must include Python 3, sudo, strace and the desktop tools. Rebuild and retest both guest and worker when changing the catalog.
 
-On completion, cancellation, timeout or loss of the broker, the worker exits. Docker removes the private tmpfs containing the sample, database, packet capture, logs and raw report. The broker retains the bounded report under the operator's C4 identity. CAPE task numbers are local to a worker and can repeat. Use the C4 session ID to identify a run. Increase `cape.workers` only after budgeting CPU, RAM and scratch space for each additional guest. Imports and submissions share those slots.
+On completion, cancellation, timeout or loss of the broker, the worker exits. Docker removes the private tmpfs containing the sample, database, packet capture, logs and raw report. When local Windows is configured, `compose.cape-windows.yml` replaces `/work` with the disk-backed `cape-work` named volume; the worker verifies staged image manifests and clears stale `/work` on startup, and removes all Windows job state after each Windows job. The broker retains the bounded report under the operator's C4 identity. CAPE task numbers are local to a worker and can repeat. Use the C4 session ID to identify a run. Increase `cape.workers` only after budgeting CPU, RAM and scratch space for each additional guest; local Windows requires exactly one CAPE worker. Imports and submissions share those slots.
 
 ### External configuration
 
@@ -136,3 +197,5 @@ The automated tests cover the catalog, broker, worker options, report verificati
 With the example catalog, `--cape-live cape-debian` submits a harmless Bash script offline. The test expects a 60-second duration, the `--version` argument preset, 2 vCPUs, 2 GiB RAM and a 1024 × 768 display. It checks the argument, CPU count, display and absence of a default route inside the guest. It types a message into the analyst terminal and checks that the submitted script sees it, then exercises timeline review, reconnect, report settings and JSON export. Custom catalogs must allow these choices for this test.
 
 An isolated deployment with [CAPEv2 at dadfb441](https://github.com/kevoreilly/CAPEv2/tree/dadfb44166a7e0b5019dc5df0172a3a517996907) used an Ubuntu 24.04 guest for a harmless compiled ELF and a Debian 13 guest for offline scripts. The Ubuntu run checked public DNS, HTTP and HTTPS to `example.com`, the HTTP response in the report, keyboard input and file evidence from the same guest. The test used synthetic operator identities. Verify your own sign-in, isolation and retention policies before enabling submissions.
+
+Managed Windows support is covered by offline tests for catalog validation, image verification and manifest rejection, QEMU/OVMF/swtpm command construction, seed and licensing parsing, per-job cleanup and free-space admission, live BSON/pcap projection, and report normalization. A live acceptance run on a disposable deployment with both staged base images (Windows Server 2025 and Windows 11, offline and web benign inputs, desktop/events/reconnect/report replacement, cancellation/timeout/killed-worker cleanup, and Linux/EC2 regression) is still required before relying on Windows analysis in production; see the Backbone live acceptance checklist.

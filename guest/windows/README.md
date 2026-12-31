@@ -21,11 +21,12 @@ Prepare two base images with the same conventions:
 The base image ships with no baked configuration: no addresses, no keys, no
 activation key, and no sample files. Install from offline licensed media with
 no product key entered and leave Windows **unactivated**. Product licensing is
-public per-job configuration in the catalog's `windows.license` block and is
-carried in the read-only `C4SEED` CD volume as `c4.json`; `c4-agent.ps1` reads
-that seed at boot and applies it only for that job. Do not join a domain, bake
-credentials for a C4 service, preinstall samples, or configure a controller
-address, result server, KMS host or DNS server in the image.
+public per-job configuration in the catalog's `cape.managed.windows.license`
+block and is carried in the read-only `C4SEED` CD volume as `c4.json`;
+`c4-agent.ps1` reads that seed at boot and applies it only for that job. Do not
+join a domain, bake credentials for a C4 service, preinstall samples, or
+configure a controller address, result server, KMS host or DNS server in the
+image.
 
 ## Virtual hardware
 
@@ -80,10 +81,14 @@ Create the preparation VM with the same devices used at analysis time:
    highest privileges, using the auto-logon account credentials. The task must
    not run more than once per boot. It reads `C4SEED` (`c4.json`), configures
    the fixed-MAC control/web adapters, applies the public `license` block
-   (`/ipk`, `/skms`, and `/ato` only when `activate` is true) with bounded
-   timeouts and local-only failure logging, and starts the CAPE agent. License
-   keys and command arguments are never written to logs, reports or live
-   channels.
+   from `cape.managed.windows.license` (`/ipk` for `key`, `/skms` for `kms`,
+   and `/ato` only when `activate` is true) with bounded 30-second timeouts
+   and local-only generic failure logging, and starts the CAPE agent. Each
+   licensing step is non-fatal: a failure, missing KMS route or timeout does
+   not block the agent or analysis. License keys, command arguments and
+   command output are never written to logs, reports or live channels. The
+   block is public site configuration, not a secret, and must not be stored
+   in the base image.
 9. Shut down cleanly, remove temporary files, log files and any sample/test
    artifacts, and confirm the image is still unactivated with no product key,
    addresses, keys or samples baked in. Generalize with `sysprep /generalize
@@ -111,16 +116,48 @@ sudo install -o root -g root -m 0444 windows-11-cape.qcow2 \
 
 Place each staged image at
 `/var/lib/c4-sandbox/windows/<name>.qcow2` with mode `0444`, owned by `root`,
-in a non-world-writable directory, then copy the SHA-256 values into the
-catalog's `cape.managed.windows.images.*.sha256` fields and generate the
-verified manifest with:
+in a root-owned directory with mode `0711` (traversable but not writable by
+the worker UID), then copy the SHA-256 values into the catalog's
+`cape.managed.windows.images.*.sha256` fields and generate the verified
+manifest with:
 
 ```sh
 C4_ENVIRONMENTS_FILE=environments.json PYTHONPATH=src \
   python3 -m environments --verify-images /var/lib/c4-sandbox/windows
 ```
 
+The verifier rejects a symlinked or group/world-writable directory, a missing
+or writable image file, or a hash mismatch, and writes a root-owned `0444`
+`.verified.json` manifest in the directory with the catalog revision and each
+image's name, size and SHA-256. The worker checks this manifest, file type,
+permissions and size at startup without rehashing the images; a missing,
+stale or mismatched manifest blocks worker startup until `configure` reruns
+the verification. Re-run the command whenever an image, its catalog hash or
+the catalog revision changes, and keep the images root-owned so the worker
+cannot modify them.
+
 The `cape-managed` worker image includes `ovmf`, `swtpm`, `qemu-utils` and
 `genisoimage`; its OVMF paths are the Debian 4M layout under
 `/usr/share/OVMF/OVMF_CODE_4M.fd`, `OVMF_CODE_4M.secboot.fd`,
 `OVMF_VARS_4M.fd` and `OVMF_VARS_4M.ms.fd`.
+
+## Runtime sizing, cleanup and removal
+
+Each job boots the read-only base with a sparse per-job overlay sized from the
+image's catalog `disk_gib` (64 GiB for Server 2025, 80 GiB for Windows 11 in
+the example), plus OVMF variables and swtpm TPM state for TPM images, on the
+`cape-work` Docker volume mounted at `/work`. The worker refuses a job unless
+`disk_gib + 8 GiB` is free on `/work`. Budget host disk for both compressed
+base images under `/var/lib/c4-sandbox/windows/` (or the configured
+`sandbox_dir`), Docker layers, and at least one overlay; the reference
+deployment uses a 250 GiB root volume.
+A Windows-capable catalog must keep one CAPE worker at 4 vCPUs and 12,288 MiB
+memory in the example so the largest 8 GiB guest plus overhead fits.
+
+The worker removes the overlay, OVMF variables, swtpm state, seed, sample,
+database, logs, reports and pcap after each Windows job and clears stale
+`/work` at startup. A worker killed hard can leave state until the replacement
+worker starts. `docker compose down -v` removes the `cape-work` volume. To
+disable Windows analysis, drain CAPE jobs, remove the Windows environments and
+`cape.managed.windows` block from the catalog, reconfigure the stack, and
+delete the staged images and `.verified.json` if they are no longer needed.

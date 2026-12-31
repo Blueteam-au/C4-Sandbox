@@ -2,9 +2,9 @@
 
 C4 Sandbox opens a disposable desktop in the browser. Choose Debian 13 or Ubuntu 24.04 LTS, interact with the guest and review process activity, file operations and network attempts. Both shipped Linux profiles allow public HTTP, HTTPS and DNS. A file running inside the guest can send data to public sites.
 
-**Interactive** is the default engine. Choose **[CAPEv2](docs/capev2.md) → Run a file** to send a binary and its settings to a disposable CAPE worker on the same host. **Run settings** selects the package, argument preset, time limit, connectivity and virtual hardware. **Start live analysis** opens the guest while CAPE records activity. Review the verified report and the settings from the same workspace. C4 can also [import a report](docs/capev2.md#open-a-report) or connect to a [private CAPEv2 server](docs/capev2.md#connect-a-private-service).
+**Interactive** is the default engine. Choose **[CAPEv2](docs/capev2.md) → Run a file** to send a binary and its settings to a disposable CAPE worker on the same host. **Run settings** selects the package, argument preset, time limit, connectivity and virtual hardware. **Start live analysis** opens the guest while CAPE records activity. Managed CAPEv2 supports Linux guests plus local Windows Server 2025 and Windows 11 guests when their base images are staged on the host. Review the verified report and the settings from the same workspace. C4 can also [import a report](docs/capev2.md#open-a-report) or connect to a [private CAPEv2 server](docs/capev2.md#connect-a-private-service).
 
-One controller holds the queue and private reports. An experimental Windows Server 2025 EC2 pool is disabled by default. Use benign inputs while evaluating the service. C4 does not offer URL submission or public sharing.
+One controller holds the queue and private reports. An experimental Windows Server 2025 EC2 pool is disabled by default and is separate from local managed CAPEv2 Windows guests. Use benign inputs while evaluating the service. C4 does not offer URL submission or public sharing.
 
 ![C4 Sandbox showing the Ubuntu desktop, event table and process tree for a harmless Bash example](docs/session.png)
 
@@ -38,7 +38,7 @@ Reloading reconnects to an active task. Closing the tab or signing out leaves th
 
 ## Standalone installation
 
-For the default catalog, use a dedicated x86-64 Linux host with KVM, TUN/TAP, nftables, Python 3.11 or newer, Docker Engine, Buildx and Compose v2. Budget for two 3 GiB Interactive workers, one 5 GiB CAPEv2 worker, the controller and the host. Image builds need GitHub, distribution and package registry access. The CAPEv2 build fetches an exact source revision. It needs no external CAPE credentials. Run the following commands from a clean checkout.
+For the default catalog, use a dedicated x86-64 Linux host with KVM, TUN/TAP, nftables, Python 3.11 or newer, Docker Engine, Buildx and Compose v2. Budget for two 3 GiB Interactive workers, one CAPEv2 worker (5 GiB for Linux only, or 12 GiB with Windows guests), the controller and the host. Managed Windows needs room for two base qcow2 images plus sparse per-job overlays on the `cape-work` volume; allow at least a 250 GiB root disk for the full Windows catalog. Image builds need GitHub, distribution and package registry access. The CAPEv2 build fetches an exact source revision. It needs no external CAPE credentials. Run the following commands from a clean checkout.
 
 ```sh
 git clone https://github.com/Blueteam-au/C4-Sandbox.git
@@ -112,7 +112,7 @@ Configuration is read at startup. Drain jobs and export reports before switching
 | `hardware` | Approved vCPU counts, memory in MiB, desktop sizes and durations in seconds. The first entry in each list is the default. Each Windows hardware group has one CPU and memory choice matching the EC2 type. |
 | `linux` | Number of workers, per-worker CPU and memory limits, scratch space, boot deadline, modes, hostname, locale, time zone, virtual LAN, packages, modules and image definitions. |
 | `windows` | Number of concurrent desktops, region, dedicated VPC range, collector port, boot deadline, AMI selection, EC2 instance type and root disk size. |
-| [`cape`](docs/capev2.md#configuration) | Managed Linux workers, pinned CAPEv2 revision, run settings, deadlines, report size and optional private API. |
+| [`cape`](docs/capev2.md#configuration) | Managed Linux and local Windows workers and images, optional public Windows licensing bootstrap, pinned CAPEv2 revision, run settings, deadlines, report size and optional private API. |
 | `web` | Public TCP ports, DNS resolvers, extra blocked names and IPv4 ranges, and a Linux namespace connection rate limit. |
 | `limits` | Upload, queue, event and report limits. Timeout and retention values are in seconds. |
 
@@ -137,13 +137,14 @@ For another Debian-family release, add a digest-pinned base, expected OS ID and 
 
 | Resource | Behaviour |
 | --- | --- |
-| Workers | Two Linux workers with 1 vCPU and 1,536 MiB per guest by default. Windows starts with no workers. One CAPEv2 worker runs one managed Linux guest or handles one JSON import at a time. |
+| Workers | Two Linux workers with 1 vCPU and 1,536 MiB per guest by default. Windows starts with no workers. One CAPEv2 worker runs one managed Linux or Windows guest or handles one JSON import at a time. A Windows-capable catalog must keep one CAPE worker. |
 | Operator | One queued, starting or running session per identity. Other submissions from that identity return HTTP 409. |
 | Upload | Up to 8 MiB each. Four uploads may be in progress, with a 30-second read deadline. |
 | Queue | FIFO within each pool. Up to 32 waiting jobs and 64 MiB of pending file data across all pools. Excess requests receive HTTP 429. A waiting job expires after 10 minutes. |
 | Interactive desktop | Boot deadlines are 90 seconds for Linux and 600 seconds for Windows. The selected 2, 5 or 10 minutes start at desktop readiness. |
 | Events | The first 2,048 matching events are retained, with a truncation flag. The tree displays up to 256 PIDs. |
 | Reports | Only the submitting operator can access their reports. Finished jobs expire after 30 minutes or eviction from the newest 64 across the service. Restarting the web service clears all jobs and reports. |
+| Windows CAPE disk | Base images are read-only staged files; each job creates a sparse overlay sized from the catalog's `disk_gib` (64 GiB server, 80 GiB Windows 11 in the example). The worker refuses a job if the overlay plus an 8 GiB margin does not fit on `cape-work`. |
 
 If both Linux workers are busy and another 98 operators submit small files for Linux, at most 32 more can wait at once. At least 66 need to retry if no slot frees up during the burst. The local API test simulates this burst with two worker connections and 98 tiny uploads. Larger or slower uploads can reduce admissions further. Some waiting jobs will expire if earlier sessions use the full five minutes.
 
@@ -161,7 +162,8 @@ Interactive reports include the filename, size, SHA-256, profile, image key, con
 ## Isolation and limitations
 
 - Separate Unix sockets dispatch Interactive Linux, Windows and CAPEv2 jobs. In Interactive mode, Linux workers drop all capabilities and add only the KVM device. A Linux guest has no persistent disk, host shares or cloud credentials. It runs the analyst session as an unprivileged user. Each job discards the VM and temporary staging area.
-- Managed CAPEv2 uses a private control tap in a dedicated worker network namespace. The worker installs nftables before permanently dropping bootstrap capabilities. Its agent runs as root inside the disposable guest. See [isolation and lifetime](docs/capev2.md#isolation-and-lifetime).
+- Managed CAPEv2 uses a private control tap in a dedicated worker network namespace. The worker installs nftables before permanently dropping bootstrap capabilities. Its agent runs as root inside the disposable guest. Linux guests are diskless. A local Windows guest boots a read-only staged qcow2 base with a per-job overlay on the disk-backed `cape-work` volume, plus optional OVMF variables and swtpm TPM state; the seed CD carries per-job networking and public licensing configuration. The worker removes the job directory after a Windows job and clears stale `/work` on startup. See [isolation and lifetime](docs/capev2.md#isolation-and-lifetime) and [managed Windows guests](docs/capev2.md#managed-windows-guests).
+- Managed Windows live previews show the desktop over a per-task VNC socket, process/file/network events from CAPE monitor BSON logs, and DNS/TCP/HTTP from the host-side pcap. Raw command lines, URL query strings, credentials and license values are not shown in live events or reports. Malformed or unsupported logs produce a capture gap instead of guessing fields. See [privacy and live limitations](docs/capev2.md#privacy-and-live-limitations).
 - For web-enabled Interactive Linux profiles, a dedicated container installs a default-deny nftables policy in the workers' network namespace. A worker checks the namespace identity and configuration revision before starting a web guest. Web profiles use IPv4, defaulting to TCP 80 and 443 plus UDP and TCP 53 to the configured resolvers. The policy blocks non-public ranges, metadata, gateway addresses and configured exclusions. Blocked hostnames resolve during service startup. Reconfigure after changes to protected addresses or DNS. Rate limits apply across the Linux namespace.
 - Windows guests use a separate IPv4 VPC with its resolver disabled, a private subnet, controller-only inbound rules and no public IP, instance role or SSH key. The controller initiates the private TLS and RDP connections. One-time credentials travel over the pinned TLS stream. The display container has no external network and no AWS identity. RDP uses certificate pinning and network-level authentication. The subnet ACL denies private ranges and gateway addresses. The guest firewall also applies the configured exclusions.
 - Web access is a destination and port policy. There is no TLS inspection or guarantee that traffic on a web port is HTTP. Public sites may receive uploaded content. Use an offline profile for files that must remain isolated.
@@ -184,4 +186,4 @@ For a live operator test on your own deployment, install Playwright with `python
 
 ## License
 
-C4 Sandbox is available under the [MIT License](LICENSE). The CAPEv2 patches, CAPE-loaded modules, submission helper and handler check use [GPL version 3](cape_host/README.md#source-and-licence). Debian, Ubuntu, Linux, QEMU, [noVNC](https://github.com/novnc/noVNC), FreeRDP, TigerVNC, Roboto, NGINX, OAuth2 Proxy and other dependencies retain their respective licenses. The build fetches these components separately and serves the Roboto web font with its SIL Open Font License under `/static/roboto/`. Windows Server is separately licensed and is not distributed by this repository.
+C4 Sandbox is available under the [MIT License](LICENSE). The CAPEv2 patches, CAPE-loaded modules, submission helper and handler check use [GPL version 3](cape_host/README.md#source-and-licence). Debian, Ubuntu, Linux, QEMU, [noVNC](https://github.com/novnc/noVNC), FreeRDP, TigerVNC, Roboto, NGINX, OAuth2 Proxy and other dependencies retain their respective licenses. The build fetches these components separately and serves the Roboto web font with its SIL Open Font License under `/static/roboto/`. Windows Server and Windows 11 are separately licensed and are not distributed by this repository; operators prepare and stage their own images from licensed media.
