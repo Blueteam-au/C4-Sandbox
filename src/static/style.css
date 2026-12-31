@@ -527,3 +527,73 @@ dd { overflow-wrap: anywhere; }
   #loader { animation: none; }
   .gauge i { transition: none; }
 }
+
+/* CAPEv2 uses the desktop area for report evidence and the shared event log below it. */
+#engines, .cape-tabs { display: flex; align-items: stretch; background: var(--inset); }
+#engines { margin-top: 12px; border: 1px solid #197aa8; border-radius: 4px; overflow: hidden; }
+#engines button, .cape-tabs button { min-height: 34px; font-size: 13px; font-weight: 600; padding: 5px 12px; color: #acdff9; }
+#engines button { flex: 1; }
+#engines [aria-pressed=true], .cape-tabs [aria-pressed=true] { background: #086999; color: white; box-shadow: inset 0 -3px var(--mint); }
+#cape-mode, #cape-machines { margin: 12px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--ice); font-size: 13px; }
+#cape-mode select, #cape-machines select { flex: 1; color: white; max-width: 100%; }
+#cape-policy { margin: 15px 0 18px; font-size: 13px; line-height: 1.5; color: #c4e8fe; }
+.pick:has(#demo[hidden]) { grid-template-columns: 1fr; }
+.pick:has(#demo[hidden]) #drop { border: none; }
+#cape-counts { grid-column: 1/-1; display: flex; background: var(--inset); }
+#cape-counts span { flex: 1; display: flex; gap: 8px; align-items: center; justify-content: center; font-weight: 600; color: var(--ice); }
+#cape-counts b { font-size: 1.15rem; color: var(--mint); }
+#cape-counts span + span { border-left: var(--line); }
+.result.observed { color: var(--ice); background: #105981; }
+#process-stats > :last-child .legend-registry::before { background: var(--amber); }
+#cape-board {
+  position: absolute; inset: 0; display: flex; flex-direction: column; text-align: left;
+  min-width: 0; background: #032f4f; color: #c5e9fd; font-size: clamp(12px, .9vw, 15px);
+}
+#cape-board header { min-height: 46px; display: flex; align-items: center; gap: 10px; padding: 8px 18px; background: #023858; }
+#cape-board header .icon { color: var(--mint); width: 21px; height: 21px; }
+#cape-board h2 { font-size: 1.25em; color: white; font-weight: 600; }
+#cape-board header span { margin-left: auto; font-size: .94em; color: var(--mint); font-weight: 500; }
+.cape-tabs { flex: none; overflow-x: auto; border-block: var(--line); }
+.cape-tabs button { flex: none; min-height: 36px; padding-inline: 16px; border-right: var(--line); }
+.cape-tabs span, .cape-preview button span { font-size: .9em; color: #d6f4ff; background: #032f4fb8; padding: 1px 6px; border-radius: 3px; }
+.cape-body { overflow: auto; scrollbar-gutter: stable; padding: 14px; }
+.cape-overview { display: grid; grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr); gap: 12px; }
+.cape-overview section { min-width: 0; background: #074366; border: 1px solid #0c587c; }
+.cape-overview h3 { color: var(--blue); font-weight: 600; font-size: 1.03em; padding: 8px 12px; }
+.cape-overview dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; padding: 2px 12px 12px; }
+.cape-overview dt { font-weight: 500; color: #94cee9; }
+.cape-overview dd { color: #f2fbff; overflow-wrap: anywhere; }
+.cape-overview section > button { justify-content: flex-start; padding: 7px 12px; width: 100%; border-top: 1px solid #0c567e; gap: 8px; }
+.cape-overview button .icon { color: #87d3f8; }
+.cape-overview button b { margin-left: auto; color: #95f0df; font-size: 1.06em; }
+.cape-overview button svg:last-child { width: 13px; }
+.cape-preview { grid-column: 1 / -1; }
+.cape-preview > button h3 { padding: 0; }
+.cape-list { list-style: none; }
+.cape-list li { display: flex; align-items: baseline; gap: 12px; padding: 10px 12px; background: #074369; border-bottom: var(--line); }
+.cape-list li:nth-child(even) { background: #053d60; }
+.cape-list li > b { flex: none; color: #bceaff; background: #115f8a; font-size: .9em; border-radius: 3px; padding: 2px 6px; }
+.cape-list li > b.high { background: #6c4935; color: #ffdda4; }
+.cape-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.cape-list strong { font-weight: 500; color: white; }
+.cape-list small { display: block; margin-top: 3px; color: #a2cfe7; font-size: .9em; }
+.cape-list button { font-family: ui-monospace, monospace; text-align: left; word-break: break-all; font-size: .85em; margin-top: 4px; color: var(--mint); }
+.cape-progress { margin: auto; padding: 20px; max-width: 520px; text-align: center; }
+.cape-progress .icon { width: 34px; height: 34px; color: var(--blue); margin-bottom: 10px; }
+.cape-progress p, .cape-progress small { display: block; margin-top: 8px; font-size: 1.1em; }
+.cape-progress small { color: var(--amber); font-size: 1em; }
+.cape-warning { padding: 6px 12px; color: var(--amber); background: #473e36; }
+@media (max-width: 1020px) {
+  .cape-overview { grid-template-columns: 1fr; gap: 8px; }
+  .cape-body { padding: 8px; }
+  .cape-list li { padding: 9px; gap: 8px; }
+}
+@media (max-width: 800px), (max-height: 760px) {
+  #engines { margin-top: 8px; }
+  #engines button, .cape-tabs button { font-size: 12px; min-height: 30px; padding: 4px 8px; }
+  #cape-board header { min-height: 34px; padding: 5px 9px; }
+  #cape-board header h2 { font-size: 1.08em; }
+  #cape-board header span { font-size: .85em; }
+  #cape-policy { margin-block: 8px 12px; font-size: 12px; }
+}
+@media (max-width: 960px) { #cape-counts { display: none; } }

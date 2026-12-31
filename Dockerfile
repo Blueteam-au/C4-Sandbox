@@ -29,6 +29,11 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends python3-aio
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
+FROM runtime AS cape
+COPY --chmod=0644 src/catalog.py src/environments.py src/cape_report.py src/cape_worker.py ./
+USER 10001:10001
+CMD ["python3", "cape_worker.py"]
+
 FROM runtime AS egress
 RUN apt-get update -qq && apt-get install -y --no-install-recommends nftables && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0644 src/catalog.py src/environments.py src/egress.py src/worker.py ./
@@ -61,7 +66,7 @@ ADD --checksum=sha256:2fcef2e52af65fa5e51bdbdf5fde7ef0019d405519d18e2addc3f4593d
 RUN mkdir /font && tar xzf /tmp/roboto.tgz -C /font --strip-components=1 package/LICENSE package/files/roboto-latin-wght-normal.woff2
 
 FROM runtime AS web
-RUN mkdir /broker /windows-broker && chown 10001:10001 /broker /windows-broker
+RUN mkdir /broker /windows-broker /cape-broker && chown 10001:10001 /broker /windows-broker /cape-broker
 COPY --from=novnc /vendor/ /app/static/novnc/
 COPY --from=novnc /font/ /app/static/roboto/
 COPY --chown=10001:10001 src/static/ /app/static/

@@ -20,7 +20,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    volumes: [windows-broker:/windows-broker:ro, relay:/relay, "./environments.json:/app/environments.json:ro"]
+    volumes: [windows-broker:/windows-broker:ro, relay:/relay, "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"]
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"]
     pids_limit: 64
     mem_limit: 512m
@@ -43,7 +43,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    volumes: [relay:/relay, "./environments.json:/app/environments.json:ro"]
+    volumes: [relay:/relay, "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"]
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777"]
     pids_limit: 128
     mem_limit: 768m

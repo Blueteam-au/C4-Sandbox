@@ -11,12 +11,17 @@ from catalog import SETTING_KEYS, Settings, catalog, check_windows, read_config,
 FILE = Path(__file__).resolve().with_name("environments.json")
 if not FILE.is_file():
     FILE = FILE.parent.parent / FILE.name
-CONFIG = read_config(Path(os.environ.get("C4_ENVIRONMENTS_FILE", FILE)))
+CONFIG_FILE = Path(os.environ.get("C4_ENVIRONMENTS_FILE", FILE)).resolve()
+CONFIG = read_config(CONFIG_FILE)
 PROFILES = catalog(CONFIG)
 DEFAULT_PROFILE = CONFIG["default_profile"]
 LIMITS = CONFIG["limits"]
+CAPE = CONFIG.get("cape", {"workers": 0, "api_url": ""})
+CAPE_MODES = ("cape-import", "cape-submit")
 MAX_FILE = LIMITS["upload_mib"] * 1024 * 1024
 REVISION = sha256(json.dumps(CONFIG, sort_keys=True).encode()).hexdigest()
+if os.environ.get("C4_EXPECTED_REVISION", REVISION) != REVISION:
+    raise ValueError("The mounted environment catalog changed. Regenerate the Compose settings.")
 
 
 def resolve(profile_id, mode, values):
@@ -41,7 +46,21 @@ def resolve(profile_id, mode, values):
     return profile, Settings(**settings)
 
 
+def cape_environment(mode, profile):
+    if CAPE["workers"]:
+        if mode == "cape-import" and profile is None:
+            return None
+        if mode == "cape-submit" and CAPE["api_url"]:
+            for item in CAPE["environments"]:
+                if profile == item["id"]:
+                    return item
+    raise ValueError("Select an available CAPEv2 option.")
+
+
 def encode_job(job):
+    if job.profile.pool == "cape":
+        header = dict(version=1, revision=REVISION, name=job.name, mode=job.mode, profile=job.profile.id)
+        return json.dumps(header, ensure_ascii=False).encode() + b"\n" + job.sample
     header = dict(version=1, revision=REVISION, profile=job.profile.id, mode=job.mode, settings=asdict(job.settings))
     return json.dumps(header, separators=(",", ":")).encode() + b"\n" + job.sample
 
@@ -63,6 +82,10 @@ def decode_job(data, pool):
 
 def compose_env():
     check_windows(CONFIG["windows"], resolved=True)
+    # Keep the selected file when Compose runs later, even in a different shell.
+    path = str(CONFIG_FILE)
+    if not path.isprintable() or any(char in path for char in ":'\\"):
+        raise ValueError("Use a printable environment file path without colons, backslashes or single quotes.")
     linux = CONFIG["linux"]
     files = ["compose.yml"]
     if linux["workers"]:
@@ -71,9 +94,16 @@ def compose_env():
             files.append("compose.web.yml")
     if CONFIG["windows"]["workers"]:
         files.append("compose.windows.yml")
-    return dict(COMPOSE_FILE=":".join(files), CONFIG_REVISION=REVISION, WORKERS=linux["workers"],
+    cape = CONFIG.get("cape", {})
+    if cape.get("workers"):
+        files.append("compose.cape.yml")
+        if cape["api_url"]:
+            files.append("compose.cape-api.yml")
+    return dict(COMPOSE_FILE=":".join(files), C4_ENVIRONMENTS_FILE=f"'{path}'",
+                CONFIG_REVISION=REVISION, WORKERS=linux["workers"],
                 WORKER_CPUS=linux["worker_cpus"], WORKER_MEMORY_MIB=linux["worker_memory_mib"],
-                SCRATCH_MIB=linux["scratch_mib"], WINDOWS_WORKERS=CONFIG["windows"]["workers"])
+                SCRATCH_MIB=linux["scratch_mib"], WINDOWS_WORKERS=CONFIG["windows"]["workers"],
+                CAPE_WORKERS=cape.get("workers", 0))
 
 
 if __name__ == "__main__":

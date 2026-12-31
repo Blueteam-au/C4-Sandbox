@@ -3,7 +3,11 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from functools import partial
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +27,26 @@ CUSTOM = dict(vcpus=2, memory_mib=2048, resolution="1600x900", duration=120)
 
 
 class ProfileTests(unittest.TestCase):
+    def test_compose_remembers_the_selected_config_file_and_detects_drift(self):
+        command = [sys.executable, str(Path(__file__).resolve().parents[1] / "src/environments.py")]
+        with TemporaryDirectory() as directory:
+            selected = Path(directory) / "analysis lab.json"
+            config = deepcopy(CONFIG)
+            config["cape"]["workers"] = 2
+            selected.write_text(json.dumps(config))
+            env = dict(os.environ, C4_ENVIRONMENTS_FILE=str(selected))
+            output = subprocess.check_output(command, env=env, text=True)
+            runtime = dict(line.split("=", 1) for line in output.splitlines())
+            self.assertEqual(runtime["C4_ENVIRONMENTS_FILE"], f"'{selected.resolve()}'")
+            self.assertEqual(runtime["CAPE_WORKERS"], "2")
+            env["C4_EXPECTED_REVISION"] = runtime["CONFIG_REVISION"]
+            subprocess.run([*command, "--check"], env=env, check=True)
+            config["cape"]["workers"] = 0
+            selected.write_text(json.dumps(config))
+            stale = subprocess.run([*command, "--check"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn("Regenerate the Compose settings", stale.stderr)
+
     def test_only_selected_pools_and_transports_are_started(self):
         config = deepcopy(CONFIG)
         config["windows"].update(deployment="test", role_arn="arn:aws:iam::123456789012:role/fixture",

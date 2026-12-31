@@ -1,5 +1,5 @@
 // Keep the report intact. All grouping and display labels below are derived from its calls.
-export const kinds = {file: "Files", network: "Network", process: "Processes"};
+export const kinds = {file: "Files", network: "Network", process: "Processes", registry: "Registry", system: "System"};
 export const sources = {
   debug: {all: "All events", process: "Processes", file: "Files", network: "Network", failed: "Failed"},
   network: {all: "All attempts", connect: "Connections", bind: "Binds", sendto: "Sends", failed: "Failed"},
@@ -10,9 +10,18 @@ export const windowsSources = {
   network: {all: "All decisions", allowed: "Allowed", failed: "Blocked"},
   file: {all: "Audited workspace access"}
 };
+export const capeSources = {
+  debug: {all: "All events", process: "Processes", registry: "Registry", system: "System", api: "API calls"},
+  network: {all: "All traffic", dns: "DNS", http: "HTTP(S)", tcp: "TCP", udp: "UDP", domain: "Domains"},
+  file: {all: "All files", read: "Read", write: "Write", remove: "Delete", artifact: "Artifacts", api: "API calls"}
+};
 
 export function describe(event) {
   const {detail, call, kind, child} = event;
+  if (event.group) {
+    return {...event, args: "", result: "Observed", level: "observed",
+      important: kind === "network" || kind === "process" || ["write", "artifact", "remove"].includes(event.group)};
+  }
   if (event.event_id) {
     const blocked = event.event_id === 5157;
     const group = kind === "network" ? "connect" : kind === "file" ? "open" : call;
@@ -75,9 +84,15 @@ export function indexTrace(events) {
     return processes.get(id);
   }
   for (const event of events) {
+    if (event.kind === "file" || event.kind === "network") {
+      const map = event.kind === "file" ? resources.changes : resources.sockets;
+      if (!map.has(event.target)) map.set(event.target, []);
+      map.get(event.target).push(event);
+    }
+    if (event.pid == null) continue;
     const proc = ensure(event.pid, event.ms);
     proc.events.push(event);
-    proc.counts[event.kind]++;
+    proc.counts[event.kind] = (proc.counts[event.kind] || 0) + 1;
     proc.important ||= event.important;
     if (event.child && event.child !== proc.id) {
       const child = ensure(event.child, event.ms);
@@ -86,20 +101,25 @@ export function indexTrace(events) {
         proc.children.push(child);
       }
     }
-    if (event.parent && !proc.parent && event.parent !== proc.id && processes.has(event.parent)) {
-      proc.parent = event.parent;
-      processes.get(event.parent).children.push(proc);
-    }
-    if ((event.call.startsWith("execve") || event.event_id === 4688) && event.level === "success") {
+    if (event.group === "start" || ((event.call.startsWith("execve") || event.event_id === 4688) && event.level === "success")) {
       proc.path = event.target;
       proc.name = proc.path.split(/[\\/]/).pop() || "Process";
       proc.args = event.args;
     }
-    if (event.kind !== "process") {
-      const map = event.kind === "file" ? resources.changes : resources.sockets;
-      if (!map.has(event.target)) map.set(event.target, []);
-      map.get(event.target).push(event);
+  }
+  // A report may list children before their parents. Ignore a link that closes a cycle.
+  for (const event of events) {
+    const proc = processes.get(event.pid), parent = processes.get(event.parent);
+    if (!proc || !parent || proc.parent) continue;
+    const seen = new Set();
+    let ancestor = parent;
+    while (ancestor && ancestor !== proc && !seen.has(ancestor)) {
+      seen.add(ancestor);
+      ancestor = processes.get(ancestor.parent);
     }
+    if (ancestor) continue;
+    proc.parent = parent.id;
+    parent.children.push(proc);
   }
   // A fork may have no recorded exec. Leave its identity explicit in that case.
   for (const proc of processes.values()) {

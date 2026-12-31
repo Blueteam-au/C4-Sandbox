@@ -34,12 +34,14 @@ export function capacity(pool) {
   const stats = pools[pool];
   if (!stats) return;
   const free = stats.workers - stats.busy;
-  const name = pool === "windows" ? "Windows" : "Linux";
-  el("capacity").textContent = free + " of " + stats.workers + " " + name + " workers free · " + stats.queued + " queued";
+  const name = pool === "cape" ? "CAPEv2" : pool === "windows" ? "Windows" : "Linux";
+  const slots = stats.workers ? free + " of " + stats.workers + " " + name +
+    (stats.workers === 1 ? " worker free" : " workers free") : "Waiting for " + name + " workers";
+  el("capacity").textContent = slots + " · " + stats.queued + " queued";
   el("capacity").classList.toggle("busy", !free);
 }
 
-function update() {
+export function update() {
   const item = profile();
   const vm = settings();
   el("vm-policy").textContent = item.network === "web" ? "Public web access" : item.connectivity;

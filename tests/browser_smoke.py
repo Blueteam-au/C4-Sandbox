@@ -98,7 +98,7 @@ def exercise_ubuntu(page, capture=lambda name: None, *, check_web=False):
 
 def exercise(page, capture=lambda name: None, *, check_web=False):
     find = page.locator
-    expect(find("#capacity")).to_contain_text("workers free", timeout=120000)
+    expect(find("#capacity")).to_contain_text(re.compile(r"workers? free"), timeout=120000)
     expect(find("#demo")).to_be_visible()
     expect(find('input[name="mode"]:checked')).to_have_value("inspect")
     expect(find("#start")).to_be_disabled()
@@ -266,9 +266,76 @@ def exercise(page, capture=lambda name: None, *, check_web=False):
                 expect(stop).to_be_hidden()
 
 
+def exercise_cape(page, capture=lambda name: None):
+    """Import the labelled example through the isolated worker without submitting a file for analysis."""
+    find = page.locator
+    expect(find("#cape-engine")).to_be_enabled(timeout=120000)
+    find("#cape-engine").click()
+    expect(find("#cape-action")).to_have_value("cape-import")
+    expect(find("#advanced")).to_be_hidden()
+    capture("cape-launch")
+    with page.expect_response(lambda r: r.request.method == "POST" and "/api/sessions?" in r.url) as response:
+        find("#demo").click()
+    job = response.value.json()
+    assert job["mode"] == "cape-import"
+    expect(find("#cape-board")).to_contain_text("Synthetic example", timeout=30000)
+    expect(find("#tree")).to_contain_text("notepad.exe")
+    expect(find("#events")).to_contain_text("example.org")
+    expect(find("#pop")).to_be_disabled()
+    expect(find("#cape-signatures")).to_have_text("2")
+    expect(find("#cape-artifacts")).to_have_text("1")
+    capture("cape-overview")
+    find("#timeline").evaluate("bar => { bar.value = 2000; bar.dispatchEvent(new Event('input')) }")
+    expect(find("#latest")).to_be_visible()
+    expect(find("#tree")).not_to_contain_text("notepad.exe")
+    find('.cape-overview button[title="Show registry in the event log"]').click()
+    expect(find("#latest")).to_be_hidden()
+    expect(find("#events")).to_contain_text("RegOpenKeyExW")
+    expect(find("#events")).not_to_contain_text("example.org")
+    find('[data-source="network"]').click()
+    find('#filters [data-kind="dns"]').click()
+    expect(find("#events")).to_contain_text("example.org")
+    expect(find("#events")).not_to_contain_text("index.html")
+    find('[data-tab="Artifacts"]').click()
+    expect(find(".cape-body")).to_contain_text("output.txt")
+    find('[data-tab="Signatures"]').click()
+    expect(find(".cape-body")).to_contain_text("example_file_activity")
+    find('[data-source="debug"]').click()
+    find('.proc[data-pid="320"] .pick-proc').click()
+    find("#more").click()
+    expect(find("#process-events")).to_contain_text("RegOpenKeyExW")
+    find("#process-categories button").filter(has_text="Files").click()
+    expect(find("#process-events")).to_contain_text("example.txt")
+    expect(find("#process-events")).not_to_contain_text("RegOpenKeyExW")
+    page.keyboard.press("Escape")
+    with page.expect_download() as download:
+        find("#report").click()
+    report = json.loads(download.value.path().read_bytes())
+    assert report["findings"]["task_id"] == 42 and report["pool"] == "cape"
+    assert report["count"] == len(report["events"]) > 0
+    page.reload()
+    find("#past").click()
+    find("#history-search").fill(report["sha256"])
+    find("#history button").first.click()
+    expect(find("#cape-board")).to_contain_text("Synthetic example")
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(find("#cape-board")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    capture("cape-mobile")
+    find("#mobile-tabs [data-pane=processes]").click()
+    expect(find("#tree")).to_contain_text("notepad.exe")
+    find("#new").click()
+    find("#interactive-engine").click()
+    expect(find("#advanced")).to_be_enabled()
+    expect(find("#file")).to_have_value("")
+    print("Verified CAPEv2 import, evidence filters, processes, export, history and mobile layout")
+    return job["id"]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-web", action="store_true", help="Request example.com over HTTP and HTTPS in both guests.")
+    parser.add_argument("--cape-only", action="store_true", help="Only open the synthetic CAPEv2 report.")
     parser.add_argument("--origin", required=True, help="HTTPS origin of the sandbox, e.g. https://sandbox.example.org")
     options = parser.parse_args()
     if not re.fullmatch(r"https://[a-zA-Z0-9][a-zA-Z0-9.-]*/?", options.origin):
@@ -278,6 +345,11 @@ if __name__ == "__main__":
         page = browser.new_page(viewport={"width": 1440, "height": 920})
         print("Sign in through your identity provider in the new window within two minutes.")
         page.goto(options.origin)
-        exercise_ubuntu(page, check_web=options.check_web)
-        exercise(page, check_web=options.check_web)
+        if options.cape_only:
+            exercise_cape(page)
+            page.locator("#logout").click()
+            expect(page.locator("body")).to_contain_text("Signed out of C4 Sandbox")
+        else:
+            exercise_ubuntu(page, check_web=options.check_web)
+            exercise(page, check_web=options.check_web)
         browser.close()

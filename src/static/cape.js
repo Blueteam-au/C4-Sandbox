@@ -1,0 +1,211 @@
+import {follow} from "./analysis.js";
+import {button, clock, copy, el, icon, node} from "./ui.js";
+import {kinds} from "./trace.js";
+
+const phases = {
+  pending: "Waiting for a CAPEv2 guest", distributed: "Assigned to a CAPEv2 node",
+  running: "Analysing on CAPEv2", completed: "Processing the report",
+  distributed_completed: "Collecting the report", reported: "Verifying the report"
+};
+const icons = {process: "tree", file: "files", network: "network", registry: "report", system: "terminal"};
+export let selected = false;
+let environments = [];
+export const mode = () => el("cape-action").value;
+export const importing = () => selected && mode() === "cape-import";
+export const environment = () => environments.find(item => item.id === el("cape-profile").value);
+export const remoteNotice = "Stopping tracking in C4 does not cancel an accepted CAPEv2 task. Check the private server before submitting again.";
+
+export function configure(config, change) {
+  environments = config?.environments || [];
+  el("engines").hidden = el("cape-help").hidden = !config;
+  el("cape-action").value = "cape-import";
+  el("cape-profile").replaceChildren(...environments.map(item => new Option(
+    [item.label, item.platform, clock(item.analysis_seconds)].filter(Boolean).join(" · "), item.id)));
+  el("cape-action").querySelector('[value="cape-submit"]').disabled = !environments.length;
+  el("interactive-engine").onclick = () => switchTo(false);
+  el("cape-engine").onclick = () => switchTo(true);
+  el("cape-action").onchange = el("cape-profile").onchange = () => switchTo(true);
+  function switchTo(value) {
+    if (value !== selected) el("cape-action").value = "cape-import";
+    selected = value;
+    const submit = selected && !importing();
+    el("interactive-engine").setAttribute("aria-pressed", !selected);
+    el("cape-engine").setAttribute("aria-pressed", selected);
+    el("cape-mode").hidden = !selected || !environments.length;
+    el("cape-options").hidden = !selected;
+    el("cape-machines").hidden = !submit;
+    el("interactive-options").hidden = selected;
+    el("pick-title").textContent = !selected ? "1. Choose a file to analyse" :
+      submit ? "Choose a file to send to CAPEv2" : "Choose a CAPEv2 file report";
+    el("file").accept = importing() ? ".json,application/json" : "";
+    el("demo").hidden = el("launch").querySelector(".or").hidden = submit;
+    el("start").querySelector("span").textContent = !selected ? "Start analysis" :
+      submit ? "Submit to private CAPEv2" : "Open report";
+    el("cape-policy").textContent = submit ?
+      "The private server will run this file using its own network and retention policies. Results appear after processing." :
+      "Open an uncompressed report.json from a file analysis. C4 imports the evidence without running or forwarding the sample.";
+    change();
+  }
+  switchTo(false);
+}
+
+export function updateDemo() {
+  if (!selected) return;
+  const demo = el("demo");
+  demo.title = "View a synthetic CAPEv2 report";
+  demo.querySelector("strong").textContent = "Open example";
+  demo.querySelector("span").textContent = "Synthetic report";
+  demo.querySelector("use").setAttribute("href", "/static/icons.svg#report");
+}
+
+export function metadata(job, pendingFile) {
+  const isCape = job ? job.pool === "cape" : selected;
+  el("meters").hidden = isCape;
+  el("cape-counts").hidden = !isCape;
+  el("architecture").textContent = isCape ? "" : "x86-64";
+  el("screen").setAttribute("aria-label", isCape ? "CAPEv2 analysis" : "Guest desktop");
+  el("task").querySelector(".guest use").setAttribute("href", "/static/icons.svg#" + (isCape ? "report" : "monitor"));
+  if (!isCape) return;
+  const local = job ? job.mode === "cape-import" : importing();
+  const finding = job?.findings;
+  const id = job?.cape.task_id;
+  el("strip").textContent = local ? "Imported report" : "Private CAPEv2 analysis";
+  el("network-label").textContent = local ? "No execution" : "Remote";
+  el("network-label").title = local ? "Read an existing JSON report" : "Guest networking is managed by CAPEv2";
+  el("guest-name").textContent = "CAPEv2";
+  el("architecture").textContent = id ? "Task #" + id : "";
+  el("name").textContent = job?.name || pendingFile?.name || (local ? "CAPEv2 report" : environment()?.label);
+  el("hash-label").textContent = job ? "SHA-256" : "Source";
+  el("hash").textContent = job ? job.sha256 || "Pending report" : local ? "Report JSON" : "Private server";
+  el("hash").disabled = !job?.sha256;
+  el("hash").title = job?.sha256 ? "Copy SHA-256 · " + job.sha256 : "";
+  el("date-label").textContent = job ? local ? "Import" : "Sent" : "Limit";
+  el("before-task").textContent = local ? "Report only" : "Server-managed guest";
+  el("cape-signatures").textContent = job?.cape.signatures ?? "—";
+  el("cape-artifacts").textContent = job?.cape.artifacts ?? "—";
+  el("timer").textContent = finding?.duration_ms != null ? clock(finding.duration_ms / 1000) :
+    !job && !local ? clock(environment().analysis_seconds) : "—";
+  el("timer-label").textContent = finding ? "Reported duration" : job ? "" : local ? "No guest" : "Analysis limit";
+  el("report").hidden = !finding;
+  el("details").disabled = el("name").disabled = !finding;
+  el("stop").querySelector("span").textContent = job?.status === "queued" || local ? "Cancel" : "Stop tracking";
+  el("stop").title = local ? "" : remoteNotice;
+}
+
+function summaryList(fields) {
+  const list = node("dl");
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== "" && value != null) list.append(node("dt", key), node("dd", String(value)));
+  }
+  return list;
+}
+
+function signatures(items) {
+  const list = node("ol", undefined, "cape-list");
+  for (const item of items) {
+    const row = node("li");
+    const label = node("b", item.severity === null ? "Match" : "Severity " + item.severity);
+    label.classList.toggle("high", item.severity >= 3);
+    const text = node("div");
+    text.append(node("strong", item.description || item.name));
+    const note = [item.description && item.name, ...item.ttps].filter(Boolean);
+    if (note.length) text.append(node("small", note.join(" · ")));
+    row.append(label, text);
+    list.append(row);
+  }
+  if (!items.length) list.append(node("li", "No signatures supplied in the report."));
+  return list;
+}
+
+function artifacts(items) {
+  const list = node("ol", undefined, "cape-list");
+  for (const item of items) {
+    const row = node("li"), text = node("div");
+    text.append(node("strong", item.name));
+    text.append(node("small", [item.type, item.size != null && (item.size.toLocaleString() + " bytes")].filter(Boolean).join(" · ")));
+    if (item.sha256) text.append(button("Copy artifact SHA-256", () => copy(item.sha256), icon("copy"), item.sha256));
+    row.append(node("b", item.kind), text);
+    list.append(row);
+  }
+  if (!items.length) list.append(node("li", "No dropped files or payload metadata supplied."));
+  return list;
+}
+
+function overview(data, events, selectTab) {
+  const grid = node("div", undefined, "cape-overview");
+  const identity = node("section"), evidence = node("section");
+  identity.append(node("h3", "Analysis details"), summaryList({
+    Target: data.name, Type: data.file_type, Platform: data.platform, Package: data.package,
+    Started: data.started, Version: data.version, "CAPE score": data.score,
+    Families: data.families.join(", "), "YARA rules": data.rules.join(", ")
+  }));
+  evidence.append(node("h3", "Filter activity"));
+  for (const kind of ["process", "file", "network", "registry", "system"]) {
+    const count = events.filter(item => item.kind === kind).length;
+    const action = button("Show " + kinds[kind].toLowerCase() + " in the event log", () => {
+      if (!el("latest").hidden) el("latest").click();
+      follow(null, kind);
+    },
+      icon(icons[kind]), node("span", kinds[kind]), node("b", String(count)), icon("next"));
+    action.disabled = !count;
+    evidence.append(action);
+  }
+  const matches = node("section", undefined, "cape-preview");
+  matches.append(button("View all CAPEv2 signatures", () => selectTab("Signatures"),
+    node("h3", "Signatures"), node("span", String(data.signatures.length)), icon("next")),
+    signatures(data.signatures.slice(0, 3)));
+  grid.append(identity, evidence, matches);
+  return grid;
+}
+
+export function reset() {
+  el("cape-board").replaceChildren();
+  el("cape-board").hidden = true;
+}
+
+export function show(job, events) {
+  const board = el("cape-board");
+  const data = job.findings;
+  el("screen-status").hidden = true;
+  board.hidden = false;
+  if (!data) {
+    const running = ["queued", "booting", "running"].includes(job.status);
+    let text = job.cape.error || (running ? phases[job.cape.phase] : "");
+    if (!text && job.status === "queued") text = "Queued" + (job.position ? " · #" + job.position : "");
+    const msg = node("div", undefined, "cape-progress");
+    msg.append(icon(running ? "clock" : "report"),
+      node("h2", (job.cape.task_id ? "CAPEv2 task #" + job.cape.task_id : "CAPEv2") +
+        (running ? "" : " · " + job.status)),
+      node("p", text || (running ? "Preparing analysis…" : "No report was received.")));
+    if (job.mode === "cape-submit" && job.status !== "queued") msg.append(node("small", remoteNotice));
+    board.replaceChildren(msg);
+    return;
+  }
+
+  const top = node("header"), nav = node("div", undefined, "cape-tabs"), body = node("div", undefined, "cape-body");
+  const source = data.version === "Synthetic example" ? "Synthetic example" :
+    job.mode === "cape-import" ? "Imported JSON" : "Verified task and SHA-256";
+  top.append(icon("report"), node("h2", "CAPEv2 · Task #" + data.task_id), node("span", source));
+  const sections = {
+    Overview: () => overview(data, events, selectTab),
+    Signatures: () => signatures(data.signatures),
+    Artifacts: () => artifacts(data.artifacts)
+  };
+  function selectTab(name) {
+    for (const tab of nav.children) tab.setAttribute("aria-pressed", tab.dataset.tab === name);
+    body.replaceChildren(sections[name]());
+    body.scrollTop = 0;
+  }
+  for (const name of Object.keys(sections)) {
+    const tab = button(name, () => selectTab(name), name);
+    tab.dataset.tab = name;
+    if (name !== "Overview") tab.append(node("span", String(data[name.toLowerCase()].length)));
+    nav.append(tab);
+  }
+  selectTab("Overview");
+  board.replaceChildren(top, nav);
+  if (data.has_errors || data.truncated) board.append(node("p",
+    [data.has_errors && "CAPEv2 reported processing errors.", data.truncated && "Only part of the report is shown."].filter(Boolean).join(" "),
+    "cape-warning"));
+  board.append(body);
+}

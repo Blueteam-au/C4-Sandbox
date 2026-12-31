@@ -6,8 +6,9 @@ services:
     restart: unless-stopped
     environment:
       HOSTNAME_C4: ${HOSTNAME_C4:?}
+      C4_EXPECTED_REVISION: ${CONFIG_REVISION:?}
     networks: [backend]
-    volumes: ["./environments.json:/app/environments.json:ro"]
+    volumes: ["${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"]
     labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
     read_only: true
     cap_drop: [ALL]

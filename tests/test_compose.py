@@ -14,6 +14,19 @@ def compose(name):
 
 
 class ComposeTests(unittest.TestCase):
+    def test_all_workers_and_the_web_service_mount_the_same_catalog(self):
+        for file, names in [
+            ("compose.yml", ["web"]), ("compose.linux.yml", ["worker"]),
+            ("compose.web.yml", ["egress"]), ("compose.windows.yml", ["windows", "desktop"]),
+            ("compose.cape.yml", ["cape"])
+        ]:
+            services = compose(file)["services"]
+            for name in names:
+                self.assertIn("${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro",
+                              services[name]["volumes"])
+        web = compose("compose.yml")["services"]["web"]
+        self.assertEqual(web["environment"]["C4_EXPECTED_REVISION"], "${CONFIG_REVISION:?}")
+
     def test_oidc_group_is_required_and_only_the_proxy_can_supply_identity(self):
         env = compose("compose.yml")["services"]["auth"]["environment"]
         self.assertEqual(env["OAUTH2_PROXY_PROVIDER"], "oidc")
@@ -45,7 +58,7 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn("environment", worker)
         self.assertNotIn("privileged", worker)
         self.assertEqual(worker["volumes"], ["broker:/broker:ro", "./boot:/app/boot:ro",
-                                             "./environments.json:/app/environments.json:ro"])
+                                             "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"])
         self.assertEqual(services["web"]["networks"], ["backend"])
         self.assertTrue(stack["networks"]["backend"]["internal"])
         self.assertNotIn("docker.sock", str(services))

@@ -15,7 +15,7 @@ services:
     environment:
       C4_GUEST_NAMESPACE: "1"
       C4_DENY_IPS: "${C4_DENY_IPS:?}"
-    volumes: [policy:/policy, "./environments.json:/app/environments.json:ro"]
+    volumes: [policy:/policy, "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"]
     healthcheck:
       test: ["CMD", "python3", "-c", "from worker import require_policy; require_policy()"]
       interval: 10s

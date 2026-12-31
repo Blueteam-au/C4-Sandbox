@@ -1,0 +1,132 @@
+{
+  "info": {
+    "id": 42,
+    "category": "file",
+    "version": "Synthetic example",
+    "started": "2026-01-01 10:00:00",
+    "duration": 45,
+    "package": "example",
+    "machine": {
+      "platform": "windows"
+    }
+  },
+  "target": {
+    "file": {
+      "name": "example.txt",
+      "size": 28,
+      "sha256": "fad7a91486dfd39f8cf317d22b60a4268240be84373c05801e13506ee7a335b0",
+      "type": "ASCII text"
+    }
+  },
+  "behavior": {
+    "processes": [
+      {
+        "process_id": 320,
+        "parent_id": 0,
+        "process_name": "example.exe",
+        "module_path": "C:\\Example\\example.exe",
+        "first_seen": "2026-01-01 10:00:01,000",
+        "file_activities": {
+          "read_files": [
+            "C:\\Example\\example.txt"
+          ]
+        },
+        "calls": [
+          {
+            "timestamp": "2026-01-01 10:00:03,125",
+            "category": "registry",
+            "api": "RegOpenKeyExW",
+            "arguments": [
+              {
+                "name": "FullName",
+                "value": "HKEY_CURRENT_USER\\Software\\Example"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "process_id": 824,
+        "parent_id": 320,
+        "process_name": "notepad.exe",
+        "module_path": "C:\\Windows\\notepad.exe",
+        "first_seen": "2026-01-01 10:00:05,100",
+        "file_activities": {
+          "write_files": [
+            "C:\\Example\\output.txt"
+          ]
+        }
+      }
+    ],
+    "summary": {
+      "files": [
+        "C:\\Example\\example.txt",
+        "C:\\Example\\output.txt"
+      ],
+      "read_files": [
+        "C:\\Example\\example.txt"
+      ],
+      "write_files": [
+        "C:\\Example\\output.txt"
+      ],
+      "read_keys": [
+        "HKEY_CURRENT_USER\\Software\\Example"
+      ],
+      "mutexes": [
+        "ExamplePreview"
+      ]
+    }
+  },
+  "network": {
+    "dns": [
+      {
+        "request": "example.org",
+        "answers": [
+          {
+            "type": "A",
+            "data": "192.0.2.10"
+          }
+        ]
+      }
+    ],
+    "http": [
+      {
+        "method": "GET",
+        "host": "example.org",
+        "uri": "http://example.org/index.html"
+      }
+    ],
+    "tcp": [
+      {
+        "dst": "192.0.2.10",
+        "dport": 80
+      }
+    ],
+    "udp": [
+      {
+        "dst": "192.0.2.53",
+        "dport": 53
+      }
+    ]
+  },
+  "dropped": [
+    {
+      "name": "output.txt",
+      "size": 17,
+      "sha256": "f2875cafd3b29a72cdb8a352de1881129fc9bf64dc399b694e4efd6fe1cbb0d3",
+      "type": "ASCII text"
+    }
+  ],
+  "signatures": [
+    {
+      "name": "example_file_activity",
+      "description": "The example wrote a text file.",
+      "severity": 1
+    },
+    {
+      "name": "example_web_request",
+      "description": "The example requested a page from example.org.",
+      "severity": 1
+    }
+  ]
+}

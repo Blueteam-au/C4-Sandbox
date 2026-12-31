@@ -2,15 +2,19 @@
 
 C4 Sandbox opens a disposable desktop in the browser. Choose Debian 13 or Ubuntu 24.04 LTS, interact with the guest and review process activity, file operations and network attempts. Both shipped Linux profiles allow public HTTP, HTTPS and DNS. A file running inside the guest can send data to public sites.
 
-The stack includes the browser workspace, OIDC single sign-on, job broker, worker images and guest build tools. It runs independently of CAPE. One controller holds the queue and private reports. An experimental Windows Server 2025 EC2 pool is disabled by default. Use benign inputs while evaluating the service. It does not offer automated verdicts, URL submission or public sharing.
+**Interactive** is the default engine. **[CAPEv2](docs/capev2.md)** opens existing file reports and can submit files to a private CAPEv2 server when configured. Both use the same OIDC sign-in, private history, process tree and event table. The example configuration enables local report imports. It sends no files to an external analysis service.
+
+One controller holds the queue and private reports. An experimental Windows Server 2025 EC2 pool is disabled by default. Use benign inputs while evaluating the service. C4 does not offer URL submission or public sharing.
 
 ![C4 Sandbox showing the Ubuntu desktop, event table and process tree for a harmless Bash example](docs/session.png)
 
-[New analysis](docs/launch.png) · [Advanced settings](docs/advanced.png) · [Process details](docs/process.png) · [More Info](docs/inspection.png)
+[New analysis](docs/launch.png) · [Advanced settings](docs/advanced.png) · [Process details](docs/process.png) · [More Info](docs/inspection.png) · [CAPEv2 dashboard](docs/cape.png)
 
 [Install](#standalone-installation) · [Set up OIDC](#oidc-single-sign-on) · [Configure environments](#configuring-the-runtime) · [Run tests](#development-and-verification)
 
 ## Try the example
+
+To explore a report without running a guest, choose **New task → CAPEv2 → Open example**. The synthetic report includes a process tree, registry activity, files, DNS and HTTP. Select **Interactive** for a live desktop.
 
 1. Open your sandbox and sign in through your identity provider. In **New analysis**, choose a Linux environment and check its Internet policy. Open **Advanced** to set CPU, memory, resolution and session length. Choose **Run example**. The script writes a text file, copies it and tries a loopback connection.
 2. Click inside the desktop, type `touch keyboard.txt` and press Enter. Below the desktop, select **Files** and search for `keyboard.txt`. Expand the row to read the raw system call and its result.
@@ -62,7 +66,7 @@ NGINX authenticates the workspace, API and desktop WebSocket through OAuth2 Prox
 
 For web access, put the public IPv4 addresses of your gateway and protected services in `C4_DENY_IPS`, separated by spaces. In `environments.json`, replace the example blocked hostnames with your own, including the sandbox and identity provider. Add protected IPv4 ranges to `web.blocked_cidrs`. To omit guest Internet access, set the network of each enabled profile to `offline`. See [runtime settings](#configuring-the-runtime).
 
-Run the following for the default Linux installation. Keep the Compose files selected by the catalog together. The Linux overlay supplies the broker volume, and the web overlay supplies the network policy service.
+Run the following for the default Linux installation. To keep the catalog outside your checkout, first [select its location](#configuring-the-runtime). The generator selects the Compose files for each enabled pool and its network policy.
 
 ```sh
 set -eu
@@ -90,7 +94,16 @@ This path has been tested with synthetic EC2 responses and local component check
 
 ## Configuring the runtime
 
-Copy [the example catalog](environments.example.json) to `environments.json` and edit that local copy. Validate it with `python3 src/environments.py --check`. The startup command checks resolved cloud IDs, derives Compose settings and selects only the configured services. The web service and workers must agree on the same configuration revision before jobs can run. Drain jobs and export reports before regenerating `.runtime.env`, rebuilding the guests and restarting the stack.
+Copy [the example catalog](environments.example.json) to `environments.json` or point **`C4_ENVIRONMENTS_FILE`** at a separate JSON file. The file supplies the menu, allowed machine settings, Internet policy, worker capacity and CAPEv2 choices. Keep secrets outside it. On Linux, use a private parent directory and make the file readable by the containers' service users.
+
+```sh
+export C4_ENVIRONMENTS_FILE=/etc/c4-sandbox/lab.json
+python3 src/environments.py --check
+```
+
+Keep the variable exported while running the [startup commands](#network-and-startup), including the guest builder. The generator records the absolute path and revision in `.runtime.env`. Compose mounts the same catalog read-only for each service that uses it. The web service refuses to start if the mounted revision differs. Workers must match that revision to receive jobs.
+
+Configuration is read at startup. Drain jobs and export reports before switching files or editing a running deployment. Regenerate `.runtime.env`, rebuild affected guests and recreate the services with the startup commands. Use `unset C4_ENVIRONMENTS_FILE` to return to the default path before regenerating.
 
 | Section | What to change |
 | --- | --- |
@@ -98,6 +111,7 @@ Copy [the example catalog](environments.example.json) to `environments.json` and
 | `hardware` | Approved vCPU counts, memory in MiB, desktop sizes and durations in seconds. The first entry in each list is the default. Each Windows hardware group has one CPU and memory choice matching the EC2 type. |
 | `linux` | Number of workers, per-worker CPU and memory limits, scratch space, boot deadline, modes, hostname, locale, time zone, virtual LAN, packages, modules and image definitions. |
 | `windows` | Number of concurrent desktops, region, dedicated VPC range, collector port, boot deadline, AMI selection, EC2 instance type and root disk size. |
+| [`cape`](docs/capev2.md#configuration) | Report workers, optional private API, named server environments, analysis times, polling interval, tracking deadline and report size limit. |
 | `web` | Public TCP ports, DNS resolvers, extra blocked names and IPv4 ranges, and a Linux namespace connection rate limit. |
 | `limits` | Upload, queue, event and report limits. Timeout and retention values are in seconds. |
 
@@ -122,26 +136,26 @@ For another Debian-family release, add a digest-pinned base, expected OS ID and 
 
 | Resource | Behaviour |
 | --- | --- |
-| Workers | Two Linux workers with 1 vCPU and 1,536 MiB per guest by default. Windows starts with no workers. |
+| Workers | Two Linux workers with 1 vCPU and 1,536 MiB per guest by default. Windows starts with no workers. One CAPEv2 worker handles local JSON imports. |
 | Operator | One queued, starting or running session per identity. Other submissions from that identity return HTTP 409. |
 | Upload | Up to 8 MiB each. Four uploads may be in progress, with a 30-second read deadline. |
-| Queue | FIFO within each OS pool. Up to 32 waiting jobs and 64 MiB of pending file data across both pools. Excess requests receive HTTP 429. A waiting job expires after 10 minutes. |
+| Queue | FIFO within each pool. Up to 32 waiting jobs and 64 MiB of pending file data across all pools. Excess requests receive HTTP 429. A waiting job expires after 10 minutes. |
 | Desktop | Boot deadlines are 90 seconds for Linux and 600 seconds for Windows. The selected 2, 5 or 10 minutes start at desktop readiness. |
 | Events | The first 2,048 matching events are retained, with a truncation flag. The tree displays up to 256 PIDs. |
 | Reports | Only the submitting operator can access their reports. Finished jobs expire after 30 minutes or eviction from the newest 64 across the service. Restarting the web service clears all jobs and reports. |
 
-If two workers are busy and another 98 operators submit small files, at most 32 more can wait at once. At least 66 need to retry if no slot frees up during the burst. The local API test simulates this burst with two worker connections and 98 tiny uploads. Larger or slower uploads can reduce admissions further. Some waiting jobs will expire if earlier sessions use the full five minutes.
+If both Linux workers are busy and another 98 operators submit small files for Linux, at most 32 more can wait at once. At least 66 need to retry if no slot frees up during the burst. The local API test simulates this burst with two worker connections and 98 tiny uploads. Larger or slower uploads can reduce admissions further. Some waiting jobs will expire if earlier sessions use the full five minutes.
 
 To increase Linux capacity, size the controller first, then change `linux.workers` in the catalog. The default limits are 3,072 MiB and two CPUs per worker. Allow for the web service, host and any Windows display relays. The configuration accepts up to 32 Linux workers and eight Windows desktops. These limits do not guarantee throughput. Extra edges route to the same controller. A hundred concurrent seats would require additional capacity and a shared scheduler.
 
 ## What the report means
 
-The broker timestamps events on receipt relative to desktop readiness. The UI polls once per second. Expand events to inspect results. **File details** shows the selected environment, network, telemetry source and any capture gaps.
+For **Interactive** sessions, the broker timestamps events on receipt relative to desktop readiness. The UI polls once per second. Expand events to inspect results. **File details** shows the selected environment, network, telemetry source and any capture gaps. [CAPEv2 reports](docs/capev2.md#reading-the-report) use the times and process IDs available in the original evidence.
 
 - Linux uses `strace` in the guest and a serial stream to the worker. It follows the terminal and its descendants, recording selected process launches and creation calls, file opens for writing, filesystem changes and socket calls. Some attempts fail. File reads, out-of-tree activity and packet contents are outside this scope.
 - Windows uses Security log events for the analyst account. [4688](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4688) supplies process starts and parent IDs. Process exits remove PIDs from tracking. [4663](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4663) supplies audited workspace access. [5156](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-5156) and [5157](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-5157) distinguish allowed and blocked connections for tracked PIDs. An allowed connection does not prove a request succeeded. The Windows collector omits command lines.
 
-Reports include the filename, size, SHA-256, profile, image key, configuration revision, machine settings, connectivity, launch mode, timestamps and most recent whole-guest CPU and RAM readings. They flag truncation, unfinished Linux calls and detected gaps such as more than ten seconds without metrics. Both sensors run inside the guest. Guest activity can interrupt or distort a trace, and a quiet report cannot establish safety. Keep exported JSON private. Arguments may be sensitive. Avoid entering credentials in a guest.
+Interactive reports include the filename, size, SHA-256, profile, image key, configuration revision, machine settings, connectivity, launch mode, timestamps and most recent whole-guest CPU and RAM readings. They flag truncation, unfinished Linux calls and detected gaps such as more than ten seconds without metrics. Both sensors run inside the guest. Guest activity can interrupt or distort a trace, and a quiet report cannot establish safety. Keep exported JSON private. Arguments may be sensitive. Avoid entering credentials in a guest.
 
 ## Isolation and limitations
 
@@ -164,7 +178,7 @@ C4_ENVIRONMENTS_FILE=tests/fixtures/runtime.json PYTHONPATH=src python -m unitte
 node --test tests/*.test.mjs
 ```
 
-For a live operator test on your own deployment, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Run `python tests/browser_smoke.py --origin https://sandbox.example.org` with your hostname. Sign in with an idle test account. This uses one worker at a time and checks both Linux desktops, saved choices, the timeline, process tree, reload, exports, mobile layout and sign-out. Add `--check-web` to request `example.com` over HTTP and HTTPS from both guests.
+For a live operator test on your own deployment, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Run `python tests/browser_smoke.py --origin https://sandbox.example.org` with your hostname. Sign in with an idle test account. This uses one worker at a time and checks both Linux desktops, saved choices, the timeline, process tree, reload, exports, mobile layout and sign-out. Add `--check-web` to request `example.com` over HTTP and HTTPS from both guests. Use `--cape-only` to exercise the synthetic CAPEv2 import without starting a guest or submitting a file to a remote server.
 
 ## License
 

@@ -1,4 +1,4 @@
-import {groupEvents, indexTrace, kinds, matches, sources as linuxSources, windowsSources, visiblePids} from "./trace.js";
+import {capeSources, groupEvents, indexTrace, kinds, matches, sources as linuxSources, windowsSources, visiblePids} from "./trace.js";
 import {button, copy, describeList, dialog, el, icon, node, pane, range, stamp} from "./ui.js";
 
 let trace = indexTrace([]);
@@ -24,7 +24,7 @@ function selectSource(name, filter = "all") {
   }));
 }
 
-function follow(id, kind = "all", path = null) {
+export function follow(id, kind = "all", path = null) {
   pid = id;
   target = path;
   el("search").value = "";
@@ -50,7 +50,7 @@ function eventDetails(event, group = null) {
     summary.append(label);
   } else {
     summary.className = "columns";
-    const filter = button("Filter by PID " + event.pid, e => {
+    const filter = event.pid == null ? node("span", "—") : button("Filter by PID " + event.pid, e => {
       e.preventDefault();
       follow(event.pid);
     }, String(event.pid));
@@ -73,8 +73,8 @@ function drawLog(reset = true) {
     if (pid !== null && pid !== event.pid) return false;
     if (target && target !== event.target) return false;
     if (el("log-important").checked && !event.important) return false;
-    const name = trace.processes.get(event.pid).name;
-    return !query || [event.pid, name, event.target, event.detail, event.result].join(" ").toLowerCase().includes(query);
+    const name = trace.processes.get(event.pid)?.name;
+    return !query || [event.pid, name, event.call, event.target, event.detail, event.result].join(" ").toLowerCase().includes(query);
   });
   for (const tab of el("filters").children) {
     const key = tab.dataset.kind;
@@ -96,7 +96,7 @@ function drawLog(reset = true) {
   const items = events.map(event => {
     if (!rows.has(event)) rows.set(event, eventDetails(event));
     const row = rows.get(event);
-    row.querySelector("strong").textContent = trace.processes.get(event.pid).name;
+    row.querySelector("strong").textContent = trace.processes.get(event.pid)?.name || "—";
     return row;
   });
   el("events").replaceChildren(...items);
@@ -140,7 +140,7 @@ function treeRow(proc) {
   for (const [kind, count] of Object.entries(proc.counts)) {
     const label = kinds[kind] + " for PID " + proc.id;
     const counter = button(label, () => follow(proc.id, kind),
-      icon({file: "files", network: "network", process: "tree"}[kind]), String(count));
+      icon({file: "files", network: "network", process: "tree", registry: "report"}[kind]), String(count));
     counter.disabled = count === 0;
     counter.dataset.kind = kind;
     counter.dataset.selected = pid === proc.id && (category === kind || source === kind);
@@ -223,7 +223,7 @@ function drawTree() {
 }
 
 function command(proc) {
-  if (sources === windowsSources) return "Command line not collected";
+  if (sources !== linuxSources) return "Command line not collected";
   return proc.path ? [proc.path, proc.args].filter(Boolean).join(" ") : "No successful exec recorded";
 }
 
@@ -236,8 +236,9 @@ function activityRing(proc) {
   if (total) {
     const files = 100 * proc.counts.file / total;
     const network = files + 100 * proc.counts.network / total;
+    const process = network + 100 * proc.counts.process / total;
     ring.style.background = "conic-gradient(var(--blue) " + files + "%, var(--mint) " +
-      files + "% " + network + "%, #a9acff " + network + "%)";
+      files + "% " + network + "%, #a9acff " + network + "% " + process + "%, var(--amber) " + process + "%)";
   }
   return ring;
 }
@@ -253,17 +254,18 @@ function drawPeek() {
   info.push(activityRing(proc));
   el("peek-overview").replaceChildren(...info);
   el("command").textContent = command(proc);
-  el("copy-cmd").disabled = !proc.path || sources === windowsSources;
+  el("copy-cmd").disabled = !proc.path || sources !== linuxSources;
   el("follow").disabled = !proc.events.length;
 }
 
 function drawProcessEvents() {
   const proc = trace.processes.get(selected);
   if (!proc) return;
-  const last = proc.events.at(-1)?.ms ?? proc.ms;
+  const last = proc.events.findLast(event => event.ms != null)?.ms ?? proc.ms;
   range(el("process-timeline"), last, processTime, Math.max(0, proc.ms - 1));
   el("process-time").textContent = stamp(processTime ?? last);
-  const events = proc.events.filter(event => matches(event, processCategory) && event.ms <= (processTime ?? last));
+  const events = proc.events.filter(event => matches(event, processCategory) &&
+    (processTime === null || (event.ms != null && event.ms <= processTime)));
   const grouped = el("group").getAttribute("aria-pressed") === "true";
   const groups = grouped ? groupEvents(events) : events.map(event => [event]);
   el("process-total").textContent = events.length + (events.length === 1 ? " event" : " events") +
@@ -295,10 +297,11 @@ function drawInspector() {
     "Last event": proc.events.length ? stamp(proc.events.at(-1).ms) : "None observed",
     Image: proc.path || "Unavailable", "Command line": command(proc),
     Children: proc.children.map(child => child.id).join(", ") || "None observed",
-    [sources.debug.failed]: proc.events.filter(event => event.level === "failed").length
+    ...(sources.debug.failed ? {[sources.debug.failed]: proc.events.filter(event => event.level === "failed").length} : {})
   });
   const categories = el("process-categories");
-  categories.replaceChildren(...Object.entries(sources.debug).map(([kind, label]) => {
+  const filters = sources === capeSources ? {...sources.debug, file: "Files", network: "Network"} : sources.debug;
+  categories.replaceChildren(...Object.entries(filters).map(([kind, label]) => {
     const count = proc.events.filter(event => matches(event, kind)).length;
     const tab = button(label, () => {
       processCategory = kind;
@@ -322,7 +325,7 @@ function status() {
   el("status-event").disabled = !event;
   el("status-kind").dataset.level = event?.level || "";
   el("status-kind").textContent = !event ? "Ready" : event.level === "failed" ? sources.debug.failed : kinds[event.kind];
-  el("status-pid").textContent = event ? "[" + event.pid + "] " + trace.processes.get(event.pid).name : "";
+  el("status-pid").textContent = event?.pid != null ? "[" + event.pid + "] " + trace.processes.get(event.pid).name : "";
   el("status-message").textContent = event ? event.call + " " + event.target + " · " + event.result :
     el("home").hidden ? "Waiting for activity." : "Start a task to see activity.";
   el("status-event").onclick = () => {
@@ -343,7 +346,7 @@ export function render(events) {
 }
 
 export function reset(pool) {
-  sources = pool === "windows" ? windowsSources : linuxSources;
+  sources = pool === "cape" ? capeSources : pool === "windows" ? windowsSources : linuxSources;
   collapsed.clear();
   pid = target = selected = null;
   view = "tree";

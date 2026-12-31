@@ -1,17 +1,19 @@
 import * as analysis from "./analysis.js";
+import * as cape from "./cape.js";
 import * as machine from "./machine.js";
 import * as viewer from "./viewer.js";
 import {describe} from "./trace.js";
 import {button, clock, copy, describeList, dialog, el, icon, message, node, range, stamp} from "./ui.js";
 
-const modes = {inspect: "Manual inspection", run: "Executable", shell: "Bash script"};
+const modes = {inspect: "Manual inspection", run: "Executable", shell: "Bash script",
+  "cape-import": "CAPEv2 JSON", "cape-submit": "CAPEv2 task"};
 const states = {
   queued: "Queued", booting: "Starting", running: "Running", stopped: "Stopped",
   expired: "Expired", cancelled: "Cancelled", failed: "Failed", completed: "Completed"
 };
 const active = job => job && ["queued", "booting", "running"].includes(job.status);
 const date = job => new Date(job.created).toLocaleString();
-const bytes = item => item.size.toLocaleString() + " bytes";
+const bytes = item => item.size == null ? "Unknown size" : item.size.toLocaleString() + " bytes";
 const compactSize = item => item.size < 1024 ? bytes(item) : item.size < 1048576 ?
   (item.size / 1024).toFixed(1) + " KiB" : (item.size / 1048576).toFixed(1) + " MiB";
 const example = new File([
@@ -46,6 +48,7 @@ async function api(path, options) {
 function launchControls() {
   const disabled = pending || signedOut || !machine.profile();
   el("profile").disabled = el("advanced").disabled = el("demo").disabled = disabled;
+  for (const id of ["interactive-engine", "cape-engine", "cape-profile", "cape-action"]) el(id).disabled = disabled;
   el("file").disabled = disabled;
   el("start").disabled = disabled || !file;
 }
@@ -76,7 +79,7 @@ function clearFile() {
   file = null;
   el("launch").elements.mode.value = "inspect";
   el("file").value = "";
-  el("filename").textContent = "Upload file";
+  el("filename").textContent = cape.importing() ? "Choose report.json" : "Upload file";
   el("filesize").textContent = dropLabel();
 }
 
@@ -86,7 +89,12 @@ async function submit(item, mode) {
   launchControls();
   message("");
   try {
-    const query = new URLSearchParams({name: item.name, mode, profile: machine.profile().id, ...machine.settings()});
+    const query = new URLSearchParams({name: item.name, mode});
+    if (mode === "cape-submit") query.set("profile", cape.environment().id);
+    else if (mode !== "cape-import") {
+      query.set("profile", machine.profile().id);
+      for (const [key, value] of Object.entries(machine.settings())) query.set(key, value);
+    }
     const job = await api("?" + query, {
       method: "POST", body: item,
       headers: {"Content-Type": "application/octet-stream", "X-C4-Environment": machine.revision}
@@ -104,17 +112,29 @@ async function submit(item, mode) {
 }
 el("launch").onsubmit = event => {
   event.preventDefault();
-  submit(file, el("launch").elements.mode.value);
+  submit(file, cape.selected ? cape.mode() : el("launch").elements.mode.value);
 };
-el("demo").onclick = () => machine.profile().modes.includes("shell") ? submit(example, "shell") : submit(textExample, "inspect");
+el("demo").onclick = async () => {
+  if (!cape.selected) return machine.profile().modes.includes("shell") ? submit(example, "shell") : submit(textExample, "inspect");
+  if (!cape.importing() || pending) return;
+  const revision = generation;
+  try {
+    const response = await fetch("/static/cape-example.json");
+    if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) throw Error();
+    const data = await response.blob();
+    if (revision === generation && cape.importing()) submit(new File([data], "example-report.json"), "cape-import");
+  } catch {
+    message("Could not load the CAPEv2 example. Check your session and retry.");
+  }
+};
 
 function summary(job) {
   const running = job?.status === "running";
   const done = job && !active(job);
-  const mode = job ? job.mode : el("launch").elements.mode.value;
+  const mode = job ? job.mode : cape.selected ? cape.mode() : el("launch").elements.mode.value;
   const guest = job || machine.profile();
   const vm = job?.settings || machine.settings();
-  machine.capacity(guest?.pool);
+  machine.capacity(job?.pool || (cape.selected ? "cape" : guest?.pool));
   el("guest-name").textContent = guest?.label || "";
   el("network-label").textContent = guest ? guest.network === "web" ? "Web" : "Offline" : "";
   el("network-label").title = guest?.connectivity || "";
@@ -131,7 +151,7 @@ function summary(job) {
   el("date-label").textContent = job ? "Start" : "Limit";
   el("created").textContent = job ? date(job) : uploadMiB ? uploadMiB + " MiB per file" : "";
   el("format").textContent = modes[mode];
-  el("size").hidden = !job && !file;
+  el("size").hidden = (job || file)?.size == null;
   el("size").textContent = job || file ? compactSize(job || file) : "";
   el("size").title = job || file ? bytes(job || file) : "";
   el("timer").textContent = running ? clock(job.remaining) : done ? clock(job.elapsed_ms / 1000) : clock(vm?.duration || 0);
@@ -141,6 +161,7 @@ function summary(job) {
   if (job) el("report").href = "/api/sessions/" + job.id + "/report";
   else el("report").removeAttribute("href");
   el("stop").hidden = !active(job);
+  el("stop").title = "";
   el("stop").querySelector("span").textContent = job?.status === "queued" ? "Cancel" : "End session";
   el("restart").hidden = !done;
   el("truncated").hidden = !job?.truncated;
@@ -152,10 +173,11 @@ function summary(job) {
     meter.style.setProperty("--meter", value >= 85 ? "#ef7169" : value >= 35 ? "#ddb055" : "var(--teal)");
     meter.title = (done ? "Last recorded guest " : "Guest ") + metric.toUpperCase();
   }
+  cape.metadata(job, file);
 }
 
 function timeline() {
-  const end = current?.elapsed_ms || 0;
+  const end = current?.pool === "cape" ? events.findLast(item => item.ms != null)?.ms || 0 : current?.elapsed_ms || 0;
   range(el("timeline"), end, position);
   el("timeline").setAttribute("aria-valuetext", stamp(position ?? end));
   el("latest").hidden = position === null;
@@ -169,8 +191,8 @@ function timeline() {
 function seek(ms) {
   position = ms;
   timeline();
-  viewer.review(position);
-  analysis.render(position === null ? events : events.filter(event => event.ms <= position));
+  if (current?.pool !== "cape") viewer.review(position);
+  analysis.render(position === null ? events : events.filter(event => event.ms != null && event.ms <= position));
 }
 el("timeline").oninput = event => {
   const input = event.target;
@@ -183,22 +205,25 @@ function render(job) {
   current = job;
   events.push(...added.map(describe));
   summary(job);
-  viewer.update(job, position);
+  if (job.pool === "cape") cape.show(job, events);
+  else viewer.update(job, position);
   timeline();
   if (added.length && position === null) analysis.render(events);
 }
 
 function select(id) {
   generation++;
+  if (!id && cape.selected && !cape.importing()) el("interactive-engine").click();
   el("drawer").close();
   viewer.reset(!!id);
+  cape.reset();
   message("");
   selected = id;
   current = position = null;
   events = [];
   el("home").hidden = !!id;
   el("new").classList.toggle("current", !id);
-  analysis.reset(sessions.find(job => job.id === id)?.pool);
+  analysis.reset(id ? sessions.find(job => job.id === id)?.pool : cape.selected ? "cape" : machine.profile()?.pool);
   summary(null);
   timeline();
   history();
@@ -227,13 +252,21 @@ async function end(job, startNew = false) {
     message(error.message);
   } finally {
     pending = false;
+    launchControls();
     el("stop").disabled = el("end-new").disabled = false;
   }
 }
 
 function newTask() {
-  if (sessions.some(active)) dialog("active", "Task in progress");
-  else select(null);
+  const task = sessions.find(active);
+  if (!task) {
+    select(null);
+    return;
+  }
+  const remote = task.mode === "cape-submit" && task.status !== "queued";
+  el("active-note").textContent = remote ? cape.remoteNotice : "You already have a task in progress. End it before starting a new one.";
+  el("end-new").textContent = remote ? "Stop tracking and start new task" : "End and start new task";
+  dialog("active", "Task in progress");
 }
 el("new").onclick = el("return").onclick = el("restart").onclick = newTask;
 el("upload").onclick = () => {
@@ -256,7 +289,7 @@ function history() {
   if (!matches.length) el("history").append(node("p", query ? "No matching tasks." : "No tasks yet."));
   el("recent").replaceChildren(...sessions.slice(0, 3).map(job => {
     const row = button(job.name + " · " + states[job.status], () => openTask(job.id),
-      icon("monitor"), node("span", job.name));
+      icon(job.pool === "cape" ? "report" : "monitor"), node("span", job.name));
     row.classList.toggle("current", selected === job.id);
     return row;
   }));
@@ -271,7 +304,16 @@ el("history-search").oninput = history;
 el("help").onclick = () => dialog("help", "C4 Sandbox help");
 
 el("name").onclick = el("details").onclick = () => {
-  describeList("file-info", {
+  if (current.pool === "cape") {
+    const data = current.findings;
+    describeList("file-info", {
+      Filename: current.name, "SHA-256": current.sha256, Size: bytes(current),
+      Source: current.telemetry.source, "CAPEv2 task": data.task_id, Environment: current.label,
+      Platform: data.platform || "Unreported", Package: data.package || "Unreported",
+      "Reported start": data.started || "Unreported", "Collected by C4": date(current),
+      Coverage: "Selected metadata. The original report and payloads are excluded from this export."
+    });
+  } else describeList("file-info", {
     Filename: current.name, "SHA-256": current.sha256, Size: bytes(current), Submitted: date(current),
     Environment: current.label + " · x86-64", Hardware: machine.hardware(current.settings),
     "Time limit": clock(current.settings.duration), Network: current.connectivity,
@@ -302,7 +344,18 @@ async function refresh() {
     uploadMiB = data.upload_mib;
     if (machine.sync(data, current)) {
       if (file) message("Guest settings changed. Review the environment and choose your file again.");
-      clearFile();
+      cape.configure(data.cape, () => {
+        clearFile();
+        machine.update();
+        el("demo").title = "Run a harmless example";
+        el("demo").querySelector("use").setAttribute("href", "/static/icons.svg#play");
+        cape.updateDemo();
+        if (!selected) {
+          analysis.reset(cape.selected ? "cape" : machine.profile().pool);
+          summary(null);
+        }
+        launchControls();
+      });
       const age = data.retention % 60 ? data.retention + " sec" : data.retention / 60 + " min";
       el("report-retention").textContent = "Reports expire after " + age + " or a service restart. " +
         "The service keeps up to " + data.retained_reports + " completed reports across all operators.";
@@ -310,6 +363,7 @@ async function refresh() {
       launchControls();
       if (!selected) summary(null);
     }
+    if (!selected && cape.selected) machine.capacity("cape");
     const key = list => list.map(job => job.id + job.status + job.count).join(",");
     const changed = key(sessions) !== key(data.sessions);
     sessions = data.sessions;

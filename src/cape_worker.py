@@ -1,0 +1,146 @@
+"""Import a CAPEv2 file report, or submit one file to a configured private CAPEv2 API."""
+
+import asyncio
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import ssl
+
+import aiohttp
+
+from catalog import unique_fields
+from cape_report import ReportError, integer, load_report, obj
+from environments import CAPE, LIMITS, MAX_FILE, REVISION, cape_environment
+
+
+def decode_request(data):
+    end = data.find(b"\n", 0, 1025)
+    if end < 1 or not 0 < len(data) - end - 1 <= MAX_FILE:
+        raise ValueError("Invalid job length.")
+    header = json.loads(data[:end], object_pairs_hook=unique_fields)
+    if (not isinstance(header, dict) or set(header) != {"mode", "name", "profile", "revision", "version"}
+            or type(header["version"]) is not int or header["version"] != 1 or header["revision"] != REVISION
+            or not isinstance(header["name"], str) or not header["name"].isprintable()
+            or not re.fullmatch(r"[^/\\]{1,160}", header["name"])):
+        raise ValueError("Invalid CAPEv2 job.")
+    environment = cape_environment(header["mode"], header["profile"])
+    return header["name"], environment, data[end + 1:]
+
+
+def credentials(directory=Path("/run/cape")):
+    token = (directory / "token").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._~-]{16,256}", token):
+        raise ValueError("A CAPEv2 service token is required.")
+    context = ssl.create_default_context(cafile=str(directory / "ca.pem"))
+    return token, context
+
+
+async def request(client, path, *, data=None, limit=65536):
+    method = "GET" if data is None else "POST"
+    async with client.request(method, CAPE["api_url"] + "/tasks/" + path, data=data,
+                              allow_redirects=False) as response:
+        if response.status not in (200, 201, 202):
+            raise ReportError(f"CAPEv2 returned HTTP {response.status}. Check the private service.")
+        if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            raise ReportError("Enable uncompressed JSON responses on the CAPEv2 API.")
+        output = bytearray()
+        async for block in response.content.iter_chunked(65536):
+            if len(output) + len(block) > limit:
+                raise ReportError("CAPEv2 response exceeded the configured limit.")
+            output.extend(block)
+        return output
+
+
+async def api(client, path, data=None):
+    result = json.loads(await request(client, path, data=data), object_pairs_hook=unique_fields)
+    if not isinstance(result, dict) or result.get("error") or result.get("errors") or "data" not in result:
+        raise ReportError("CAPEv2 rejected the request or returned an incomplete response.")
+    return result
+
+
+async def analyse(client, name, sample, environment, progress):
+    # Submit once. A connection failure does not establish whether CAPE accepted the task.
+    form = aiohttp.FormData()
+    extension = Path(name).suffix
+    suffix = extension if re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", extension) else ".bin"
+    form.add_field("file", sample, filename="sample" + suffix, content_type="application/octet-stream")
+    form.add_field("timeout", str(environment["analysis_seconds"]))
+    for key in ("machine", "platform"):
+        if environment[key]:
+            form.add_field(key, environment[key])
+    submitted = await api(client, "create/file/", form)
+    ids = obj(submitted["data"]).get("task_ids")
+    if not isinstance(ids, list) or len(ids) != 1 or not (task := integer(ids[0])):
+        raise ReportError("Expected a single CAPEv2 task ID. Check the server before resubmitting.")
+    previous = "pending"
+    await progress(task, previous)
+    while True:
+        await asyncio.sleep(CAPE["poll_seconds"])
+        response = await api(client, f"status/{task}/")
+        status = response["data"]
+        if status not in ("pending", "running", "distributed", "distributed_completed", "completed", "reported"):
+            raise ReportError("CAPEv2 could not finish this task. Review it on the private server.")
+        if status != previous:
+            await progress(task, status)
+            previous = status
+        if status == "reported":
+            break
+    limit = CAPE["report_mib"] * 1024 * 1024
+    raw = await request(client, f"get/report/{task}/json/", limit=limit)
+    result = load_report(raw, max_bytes=limit, max_events=LIMITS["events"], task_id=task,
+                         sha256=sha256(sample).hexdigest())
+    result["has_errors"] |= bool(response.get("has_errors"))
+    return result
+
+
+async def process(channel, data, auth):
+    async def progress(task, phase):
+        await channel.send_json(dict(task_id=task, phase=phase))
+
+    try:
+        name, environment, sample = decode_request(data)
+        if environment is None:
+            report = load_report(sample, max_bytes=MAX_FILE, max_events=LIMITS["events"])
+        else:
+            token, context = auth
+            async with (asyncio.timeout(CAPE["deadline_seconds"]),
+                        aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=context), trust_env=False,
+                                              cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False,
+                                              timeout=aiohttp.ClientTimeout(total=60, connect=10),
+                                              headers={"Authorization": "Token " + token,
+                                                       "Accept-Encoding": "identity"}) as client):
+                report = await analyse(client, name, sample, environment, progress)
+        await channel.send_str(json.dumps({"report": report}, ensure_ascii=False, separators=(",", ":")))
+    except ReportError as error:
+        await channel.send_json(dict(error=str(error)))
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        await channel.send_json(dict(error="Private CAPEv2 connection failed or timed out. Check the remote task."))
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        await channel.send_json(dict(error="Invalid CAPEv2 job or report structure."))
+
+
+async def run(channel, auth):
+    data = await channel.receive_bytes()
+    job = asyncio.create_task(process(channel, data, auth))
+    closed = asyncio.create_task(channel.receive())
+    try:
+        await asyncio.wait((job, closed), return_when=asyncio.FIRST_COMPLETED)
+        if job.done():
+            job.result()
+    finally:
+        for task in (job, closed):
+            task.cancel()
+        await asyncio.gather(job, closed, return_exceptions=True)
+
+
+async def main():
+    auth = credentials() if CAPE["api_url"] else None
+    async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path="/cape-broker/worker.sock")) as client:
+        async with client.ws_connect("http://broker/v1?revision=" + REVISION, heartbeat=15,
+                                     max_msg_size=MAX_FILE + 1024) as channel:
+            await run(channel, auth)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

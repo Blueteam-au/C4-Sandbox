@@ -91,3 +91,34 @@ test("grouping combines repeated operations without hiding different outcomes or
   const later = {...open, ms: 180};
   assert.deepEqual(groupEvents([open, failed, later, remove]), [[open, later], [failed], [remove]]);
 });
+
+test("CAPEv2 summary activity remains unattributed and does not imply success", () => {
+  const dns = describe({kind: "network", group: "dns", call: "DNS", target: "example.com", pid: null, ms: null});
+  const key = describe({kind: "registry", group: "write", call: "Write key", target: "HKCU", pid: null, ms: null});
+  const trace = indexTrace([dns, key]);
+  assert.equal(trace.processes.size, 0);
+  assert.deepEqual(trace.resources.sockets.get("example.com"), [dns]);
+  assert.equal(dns.ms, null);
+  assert.equal(dns.result, "Observed");
+  assert.equal(matches(dns, "allowed"), false);
+  assert.equal(matches(dns, "dns"), true);
+  assert.equal(matches(dns, "network"), true);
+  assert.equal(matches(key, "registry"), true);
+  assert.equal(matches(key, "file"), false);
+});
+
+test("CAPEv2 processes link in either order without cycles or invented parents", () => {
+  const process = (pid, parent, target) =>
+    describe({pid, parent, kind: "process", group: "start", call: "Process", target, ms: null});
+  const activity = describe({kind: "registry", group: "api", call: "RegOpenKey", target: "HKCU", pid: 12, ms: 15});
+  const {processes} = indexTrace([activity, process(12, 10, "C:\\example\\reader.exe"),
+    process(10, 12, "desktop.exe"), process(20, 999, "other.exe")]);
+  assert.equal(processes.get(12).name, "reader.exe");
+  assert.equal(processes.get(12).parent, 10);
+  assert.equal(processes.get(10).parent, null);
+  assert.equal(processes.get(10).children[0], processes.get(12));
+  assert.equal(processes.get(12).counts.registry, 1);
+  assert.equal(matches(activity, "api"), true);
+  assert.equal(processes.has(999), false);
+  assert.deepEqual(visiblePids(processes, "reader", false), new Set([12, 10]));
+});

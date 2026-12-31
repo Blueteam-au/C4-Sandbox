@@ -1,0 +1,11 @@
+# Added only when the operator selects a private HTTPS endpoint.
+services:
+  cape:
+    network_mode: bridge
+    volumes:
+      - type: bind
+        source: ./cape-private
+        target: /run/cape
+        read_only: true
+        bind:
+          create_host_path: false

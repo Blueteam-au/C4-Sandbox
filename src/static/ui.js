@@ -65,7 +65,7 @@ export function clock(seconds) {
   return [Math.floor(seconds / 60), Math.floor(seconds % 60)].map(number => String(number).padStart(2, "0")).join(":");
 }
 
-export const stamp = ms => (ms / 1000).toFixed(3) + "s";
+export const stamp = ms => ms == null ? "—" : (ms / 1000).toFixed(3) + "s";
 
 export function range(element, end, position, start = 0) {
   element.disabled = !end;

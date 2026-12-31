@@ -1,13 +1,13 @@
 """In-memory FIFO. One event loop owns all job state. Times are monotonic."""
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
 import secrets
 
-from environments import DEFAULT_PROFILE, LIMITS, MAX_FILE, REVISION, resolve
+from environments import CAPE, CAPE_MODES, DEFAULT_PROFILE, LIMITS, MAX_FILE, REVISION, cape_environment, resolve
 
 MAX_PENDING_BYTES = LIMITS["pending_mib"] * 1024 * 1024
 MAX_PENDING = LIMITS["queued_jobs"]
@@ -171,6 +171,80 @@ class Job:
                     elapsed_ms=elapsed, count=len(self.events), truncated=self.truncated, resources=self.resources)
 
 
+@dataclass(frozen=True)
+class CapeProfile:
+    id: str | None
+    label: str
+    boot_timeout: int
+    pool: str = "cape"
+
+
+class CapeJob(Job):
+    """A finished report or remote task. There is no interactive desktop on this channel."""
+
+    def __init__(self, owner, name, mode, sample, now, profile, settings):
+        super().__init__(owner, name, mode, sample, now, profile, settings)
+        self.cape = {"phase": "queued", "task_id": None}
+        self.findings = None
+        if mode == "cape-import":
+            # Never display the report file's hash or length as those of the analysed sample.
+            self.digest = self.size = None
+
+    def accept(self, data, now):
+        if self.ended is not None:
+            return
+        if self.started is None:
+            self.started = now
+        if "error" in data:
+            self.cape["error"] = str(data["error"])[:192]
+            self.finish("failed", now)
+            return
+        if "report" not in data:
+            phase, task = data.get("phase"), data.get("task_id")
+            if (self.mode != "cape-submit" or type(task) is not int or not 0 < task <= 0xffffffff
+                    or self.cape["task_id"] not in (None, task)
+                    or phase not in ("pending", "running", "distributed", "completed",
+                                     "distributed_completed", "reported")):
+                self.finish("failed", now)
+                return
+            self.status = "running"
+            self.cape.update(phase=phase, task_id=task)
+            return
+
+        report = data["report"]
+        if (not isinstance(report, dict) or not isinstance(report.get("events"), list)
+                or len(report["events"]) > MAX_EVENTS
+                or not isinstance(report.get("signatures"), list) or not isinstance(report.get("artifacts"), list)
+                or not re.fullmatch(r"[0-9a-f]{64}", str(report.get("sha256")))
+                or (self.mode == "cape-submit" and (report["sha256"] != self.digest
+                    or report.get("task_id") != self.cape["task_id"] or not self.cape["task_id"]))):
+            self.finish("failed", now)
+            return
+        if self.mode == "cape-import":
+            self.name, self.size, self.digest = report["name"], report["size"], report["sha256"]
+        self.events = report.pop("events")
+        self.truncated = report["truncated"]
+        self.findings = report
+        self.cape.update(phase="reported", task_id=report["task_id"], duration_ms=report["duration_ms"],
+                         signatures=len(report["signatures"]), artifacts=len(report["artifacts"]),
+                         has_errors=report.get("has_errors", False))
+        self.finish("completed", now)
+
+    def summary(self, now):
+        imported = self.mode == "cape-import"
+        duration = self.cape.get("duration_ms")
+        return dict(id=self.id, name=self.name, mode=self.mode, size=self.size, sha256=self.digest,
+                    profile=self.profile.id, label=self.profile.label, settings=None, pool="cape",
+                    network="report" if imported else "managed", config_revision=REVISION,
+                    connectivity="Report only" if imported else "Private CAPEv2 server",
+                    coverage="Selected evidence from CAPEv2 report.json", cape=self.cape.copy(),
+                    telemetry=dict(source="Imported CAPEv2 JSON" if imported else "Private CAPEv2 API",
+                                   activity=bool(self.events), resource_samples=False,
+                                   gap=self.cape.get("has_errors", False), unfinished=0),
+                    created=self.created, status=self.status, remaining=self.remaining(now),
+                    elapsed_ms=duration or 0, count=len(self.events), truncated=self.truncated, resources=None)
+
+
 class Pool:
     def __init__(self):
         self.jobs = {}
@@ -181,9 +255,17 @@ class Pool:
             return job
         return None
 
-    def submit(self, owner, name, mode, sample, now, profile_id=DEFAULT_PROFILE, **values):
+    def submit(self, owner, name, mode, sample, now, profile_id=None, **values):
         try:
-            profile, settings = resolve(profile_id, mode, values)
+            if mode in CAPE_MODES:
+                environment = cape_environment(mode, profile_id)
+                if values:
+                    raise ValueError("CAPEv2 uses the selected server environment.")
+                profile = CapeProfile(profile_id, environment["label"] if environment else "CAPEv2",
+                                      CAPE["deadline_seconds"])
+                settings = None
+            else:
+                profile, settings = resolve(DEFAULT_PROFILE if profile_id is None else profile_id, mode, values)
         except ValueError as error:
             raise Rejected(400, str(error)) from error
         if not 0 < len(sample) <= MAX_FILE:
@@ -197,7 +279,8 @@ class Pool:
         if (sum(j.status == "queued" for j in active) >= MAX_PENDING or
                 sum(len(j.sample) for j in active) + len(sample) > MAX_PENDING_BYTES):
             raise Rejected(429, "The queue is full. Try again after another session finishes.")
-        job = Job(owner, name, mode, sample, now, profile, settings)
+        job_class = CapeJob if mode in CAPE_MODES else Job
+        job = job_class(owner, name, mode, sample, now, profile, settings)
         self.jobs[job.id] = job
         return job
 

@@ -34,7 +34,18 @@
             <h1><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#inspect"></use></svg>New analysis</h1>
             <span><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#lock"></use></svg>Private session</span>
           </div>
-          <h3>1. Choose a file to analyse</h3>
+          <div id="engines" role="group" aria-label="Analysis engine" hidden>
+            <button type="button" id="interactive-engine" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#monitor"></use></svg>Interactive</button>
+            <button type="button" id="cape-engine" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#report"></use></svg>CAPEv2</button>
+          </div>
+          <div id="cape-mode" hidden>
+            <label for="cape-action">CAPEv2 task</label>
+            <select id="cape-action">
+              <option value="cape-import">Open an existing report</option>
+              <option value="cape-submit">Submit to private CAPEv2</option>
+            </select>
+          </div>
+          <h3 id="pick-title">1. Choose a file to analyse</h3>
           <div class="pick">
             <label id="drop" for="file">
               <svg aria-hidden="true" class="icon"><use href="/static/icons.svg#upload"></use></svg>
@@ -45,6 +56,14 @@
             <span class="or">or</span>
             <button type="button" id="demo" title="Run a harmless example" disabled><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#play"></use></svg><strong>Run example</strong><span>Harmless Bash script</span></button>
           </div>
+          <div id="cape-options" hidden>
+            <div id="cape-machines" hidden>
+              <label for="cape-profile">Server environment</label>
+              <select id="cape-profile"></select>
+            </div>
+            <p id="cape-policy"></p>
+          </div>
+          <div id="interactive-options">
           <h3 class="guest-heading"><label for="profile">2. Guest environment</label><span id="vm-policy" aria-live="polite"></span></h3>
           <div class="environment">
             <svg aria-hidden="true" class="icon"><use href="/static/icons.svg#monitor"></use></svg>
@@ -58,11 +77,13 @@
             <label><input type="radio" name="mode" value="run">Executable</label>
             <label><input type="radio" name="mode" value="shell">Bash script</label>
           </fieldset>
+          </div>
           <div class="actions">
-            <button class="primary" id="start" disabled>Start analysis<svg aria-hidden="true" class="icon"><use href="/static/icons.svg#next"></use></svg></button>
+            <button class="primary" id="start" disabled><span>Start analysis</span><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#next"></use></svg></button>
           </div>
         </form>
       </div>
+      <section id="cape-board" hidden aria-label="CAPEv2 findings"></section>
       <div id="screen-status" hidden>
         <div id="notice">
           <span id="loader" hidden></span>
@@ -117,7 +138,7 @@
         <div id="strip">Private analysis</div>
         <div class="guest">
           <svg aria-hidden="true" class="icon"><use href="/static/icons.svg#monitor"></use></svg>
-          <strong id="guest-name"></strong><span>x86-64</span>
+          <strong id="guest-name"></strong><span id="architecture">x86-64</span>
           <span id="state" role="status">Ready</span>
         </div>
         <div id="identity">
@@ -136,6 +157,10 @@
         <div id="meters">
           <div id="cpu"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#cpu"></use></svg>CPU <strong>—</strong><div class="gauge"><i></i></div></div>
           <div id="ram"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#ram"></use></svg>RAM <strong>—</strong><div class="gauge"><i></i></div></div>
+        </div>
+        <div id="cape-counts" hidden>
+          <span>Signatures <b id="cape-signatures">—</b></span>
+          <span>Artifacts <b id="cape-artifacts">—</b></span>
         </div>
       </div>
     </section>
@@ -238,6 +263,10 @@
     <p>Linux traces follow the terminal and its descendants. Windows Security records process starts, audited workspace access and network decisions for the analyst. File details shows any detected gaps. A quiet trace cannot establish that a file is safe.</p>
     <h3>Internet access</h3>
     <p>Guests with web access can send data to public sites. Check Advanced for the selected policy before starting. Choose an offline profile when a file must stay isolated.</p>
+    <div id="cape-help" hidden>
+      <h3>CAPEv2</h3>
+      <p>Open an uncompressed CAPEv2 file report to inspect selected findings. Importing JSON never runs a sample. Private server submissions are available only when configured. CAPEv2 tasks show a report after processing. An empty timestamp or PID means the report supplied no attribution.</p>
+    </div>
     <h3>Private tasks</h3>
     <p>Only use files you are authorised to inspect. Open File details for the location inside the guest. Reports include arguments that may be sensitive. Snapshots are saved to this device.</p>
   </div>
@@ -248,7 +277,7 @@
     <button class="primary" type="submit">Send text</button>
   </form>
   <div id="active-panel" hidden>
-    <p>You already have a task in progress. End it before starting a new one. A new task always uses a fresh guest.</p>
+    <p id="active-note">You already have a task in progress. End it before starting a new one.</p>
     <div class="actions"><button id="resume">View current task</button><button id="end-new">End and start new task</button></div>
   </div>
 </dialog>

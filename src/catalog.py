@@ -146,8 +146,39 @@ def check_windows(pool, *, resolved=False):
                 and number(image["disk_gib"], 30, 1024), "Invalid Windows Server image.")
 
 
+def check_cape(cape):
+    fields(cape, "workers api_url environments deadline_seconds poll_seconds report_mib", "cape")
+    require(number(cape["workers"], 0, 8) and number(cape["deadline_seconds"], 60, 7200)
+            and number(cape["poll_seconds"], 2, 60) and number(cape["report_mib"], 1, 32),
+            "Invalid CAPEv2 capacity, deadline, polling interval or report size.")
+    require(isinstance(cape["environments"], list) and len(cape["environments"]) <= 64,
+            "Configure a list of CAPEv2 environments.")
+    ids = set()
+    for row in cape["environments"]:
+        fields(row, "id label machine platform analysis_seconds", "CAPE environment")
+        require(identifier(row["id"]) and row["id"] not in ids
+                and isinstance(row["label"], str) and row["label"].isprintable() and 0 < len(row["label"]) <= 40
+                and isinstance(row["machine"], str)
+                and re.fullmatch(r"[a-zA-Z0-9._-]{0,64}", row["machine"]) and row["machine"].lower() != "all"
+                and row["platform"] in ("", "linux", "windows")
+                and number(row["analysis_seconds"], 30, min(3600, cape["deadline_seconds"] - 30)),
+                "Invalid or duplicate CAPEv2 environment.")
+        ids.add(row["id"])
+    if cape["api_url"] == "":
+        return
+    require(ids, "Private CAPEv2 submissions need at least one approved environment.")
+    # The connector may contact one operator-supplied private IP. No browser-provided host or DNS.
+    require(isinstance(cape["api_url"], str), "Set api_url to a private CAPEv2 endpoint or an empty string.")
+    match = re.fullmatch(r"https://([0-9.]+)(?::([1-9][0-9]{0,4}))?/apiv2", cape["api_url"])
+    require(match and int(match[2] or 443) <= 65535 and any(IPv4Address(match[1]) in lan for lan in PRIVATE_LANS),
+            "Use an HTTPS CAPEv2 endpoint on a private IPv4 address ending in /apiv2.")
+
+
 def catalog(config):
-    fields(config, "version default_profile limits web linux windows hardware profiles", "environments")
+    sections = "version default_profile limits web linux windows hardware profiles"
+    fields(config, sections + (" cape" if "cape" in config else ""), "environments")
+    if "cape" in config:
+        check_cape(config["cape"])
     require(type(config["version"]) is int and config["version"] == 1, "Unknown configuration version.")
     limits = config["limits"]
     fields(limits, "upload_mib parallel_uploads upload_timeout queued_jobs pending_mib queue_timeout "

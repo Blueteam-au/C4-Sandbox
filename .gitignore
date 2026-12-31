@@ -14,6 +14,8 @@ __pycache__/
 *.log
 /boot/
 /environments.json
+/environments.*.local.json
+/cape-private/
 /proxy/
 /compose.override.yml
 /.runtime.env

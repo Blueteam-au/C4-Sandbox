@@ -1,6 +1,7 @@
 """Operator API and desktop relay. The broker has no TCP listener."""
 
 import asyncio
+import json
 from contextlib import suppress
 from functools import partial
 import os
@@ -10,7 +11,8 @@ from time import monotonic
 
 from aiohttp import web, WSMsgType
 
-from environments import CONFIG, DEFAULT_PROFILE, LIMITS, MAX_FILE, PROFILES, REVISION, SETTING_KEYS, encode_job
+from environments import (CAPE, CAPE_MODES, CONFIG, DEFAULT_PROFILE, LIMITS, MAX_FILE,
+                          PROFILES, REVISION, SETTING_KEYS, cape_environment, encode_job)
 from jobs import Pool, Rejected
 
 STATIC = Path(__file__).parent / "static"
@@ -29,6 +31,18 @@ class Slot:
     async def relay(self, frame):
         job = self.job
         if job is None or job.ended is not None:
+            return
+        if self.pool == "cape":
+            if frame.type != WSMsgType.TEXT:
+                job.finish("failed", monotonic())
+                return
+            try:
+                data = json.loads(frame.data)
+                if not isinstance(data, dict):
+                    raise ValueError()
+                job.accept(data, monotonic())
+            except (KeyError, TypeError, ValueError, RecursionError):
+                job.finish("failed", monotonic())
             return
         viewer = self.viewer
         if frame.type == WSMsgType.BINARY:
@@ -70,13 +84,15 @@ class Slot:
 
 
 class Service:
-    def __init__(self, origin, *, linux=True, windows=False):
+    def __init__(self, origin, *, linux=True, windows=False, cape=False):
         self.origin = origin
         self.sockets = {}
         if linux:
             self.sockets["linux"] = Path("/broker/worker.sock")
         if windows:
             self.sockets["windows"] = Path("/windows-broker/worker.sock")
+        if cape:
+            self.sockets["cape"] = Path("/cape-broker/worker.sock")
         self.pool = Pool()
         self.slots = []
         self.uploads = asyncio.Semaphore(MAX_UPLOADS)
@@ -84,7 +100,9 @@ class Service:
     async def register(self, request, *, pool="linux"):
         if request.query.get("revision") != REVISION:
             raise web.HTTPConflict(text="Worker configuration mismatch.")
-        channel = web.WebSocketResponse(heartbeat=15, compress=False, max_msg_size=128 << 10)
+        # Interactive workers stream individual calls. CAPEv2 returns one bounded report.
+        maximum = (1 << 20) if pool == "cape" else (128 << 10)
+        channel = web.WebSocketResponse(heartbeat=15, compress=False, max_msg_size=maximum)
         await channel.prepare(request)
         slot = Slot(channel, pool)
         self.slots.append(slot)
@@ -164,10 +182,21 @@ class Service:
             query = request.query
             if len(query) != len(set(query)) or set(query).difference({"name", "mode", "profile", *SETTING_KEYS}):
                 raise web.HTTPBadRequest(text="Unsupported or duplicate submission option.")
-            profile = PROFILES.get(query.get("profile", DEFAULT_PROFILE))
-            if not profile or profile.pool not in self.sockets:
-                raise web.HTTPBadRequest(text="Select an enabled operating system.")
+            mode = query.get("mode", "")
             values = {name: query[name] for name in SETTING_KEYS if name in query}
+            if mode in CAPE_MODES:
+                profile_id = query.get("profile")
+                if "cape" not in self.sockets or values:
+                    raise web.HTTPBadRequest(text="Select an available CAPEv2 option.")
+                try:
+                    cape_environment(mode, profile_id)
+                except ValueError as error:
+                    raise web.HTTPBadRequest(text=str(error)) from None
+            else:
+                profile_id = query.get("profile", DEFAULT_PROFILE)
+                profile = PROFILES.get(profile_id)
+                if not profile or profile.pool not in self.sockets:
+                    raise web.HTTPBadRequest(text="Select an enabled operating system.")
             if request.content_type != "application/octet-stream" or request.headers.get("Content-Encoding"):
                 raise web.HTTPUnsupportedMediaType()
             if self.uploads.locked():
@@ -180,8 +209,7 @@ class Service:
             if len(sample) > MAX_FILE:
                 raise web.HTTPRequestEntityTooLarge(max_size=MAX_FILE, actual_size=len(sample))
             try:
-                job = self.pool.submit(owner, query.get("name", ""), query.get("mode", ""),
-                                       sample, monotonic(), profile.id, **values)
+                job = self.pool.submit(owner, query.get("name", ""), mode, sample, monotonic(), profile_id, **values)
             except Rejected as error:
                 return web.Response(text=str(error), status=error.status)
             return web.json_response(job.summary(monotonic()), status=201)
@@ -191,7 +219,14 @@ class Service:
             slots = [s for s in self.slots if s.pool == name]
             pools[name] = dict(workers=len(slots), busy=sum(s.job is not None for s in slots),
                                queued=sum(j.status == "queued" and j.profile.pool == name for j in jobs))
+        cape = None
+        if "cape" in self.sockets:
+            cape = {"environments": [
+                {key: entry[key] for key in ("id", "label", "platform", "analysis_seconds")}
+                for entry in CAPE["environments"]
+            ] if CAPE["api_url"] else []}
         return web.json_response(dict(
+            cape=cape,
             pools=pools, profiles=[p.describe() for p in PROFILES.values() if p.pool in self.sockets],
             config_revision=REVISION, default_profile=DEFAULT_PROFILE,
             upload_mib=LIMITS["upload_mib"], event_limit=LIMITS["events"],
@@ -208,6 +243,8 @@ class Service:
         if request.method == "DELETE":
             job.finish("cancelled" if job.status == "queued" else "stopped", monotonic())
         if request.path.endswith("/desktop"):
+            if job.profile.pool == "cape":
+                raise web.HTTPConflict(text="CAPEv2 tasks provide reports only.")
             for slot in self.slots:
                 if slot.job is job and job.status == "running":
                     return await slot.attach(request)
@@ -223,9 +260,12 @@ class Service:
         report = request.path.endswith("/report")
         info["events"] = job.events if report else job.events[int(after):]
         headers = {}
+        if job.profile.pool == "cape":
+            info["findings"] = job.findings
         if report:
             headers["Content-Disposition"] = f'attachment; filename="sandbox-{job.id}.json"'
-            info["environment"] = f"{job.profile.label} x86-64, {job.profile.network}"
+            info["environment"] = (job.profile.label if job.profile.pool == "cape" else
+                                   f"{job.profile.label} x86-64, {job.profile.network}")
         return web.json_response(info, headers=headers)
 
     def app(self):
@@ -243,7 +283,8 @@ class Service:
 
 if __name__ == "__main__":
     service = Service("https://" + os.environ["HOSTNAME_C4"],
-                      linux=bool(CONFIG["linux"]["workers"]), windows=bool(CONFIG["windows"]["workers"]))
+                      linux=bool(CONFIG["linux"]["workers"]), windows=bool(CONFIG["windows"]["workers"]),
+                      cape=bool(CAPE["workers"]))
     app = service.app()
     app.cleanup_ctx.append(service.lifecycle)
     web.run_app(app, port=8080, access_log=None)

@@ -91,6 +91,16 @@
       }
     }
   },
+  "cape": {
+    "workers": 0,
+    "api_url": "",
+    "environments": [
+      {"id": "default", "label": "Server default", "machine": "", "platform": "", "analysis_seconds": 120}
+    ],
+    "deadline_seconds": 900,
+    "poll_seconds": 5,
+    "report_mib": 16
+  },
   "hardware": {
     "standard": {
       "vcpus": [

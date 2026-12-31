@@ -1,0 +1,25 @@
+services:
+  web:
+    volumes: [cape-broker:/cape-broker]
+  cape:
+    build:
+      context: .
+      target: cape
+    restart: unless-stopped
+    labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
+    deploy:
+      replicas: ${CAPE_WORKERS:?}
+    depends_on:
+      web: {condition: service_healthy, restart: true}
+    network_mode: none
+    volumes:
+      - cape-broker:/cape-broker:ro
+      - "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 16
+    mem_limit: 512m
+    memswap_limit: 512m
+volumes:
+  cape-broker:

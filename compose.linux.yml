@@ -13,7 +13,7 @@ services:
     network_mode: none
     devices: ["/dev/kvm:/dev/kvm:rw"]
     group_add: ["${KVM_GID:?}"]
-    volumes: [broker:/broker:ro, "./boot:/app/boot:ro", "./environments.json:/app/environments.json:ro"]
+    volumes: [broker:/broker:ro, "./boot:/app/boot:ro", "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"]
     labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
     read_only: true
     cap_drop: [ALL]
