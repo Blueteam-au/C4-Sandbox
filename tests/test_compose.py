@@ -89,20 +89,21 @@ class ComposeTests(unittest.TestCase):
 
     def test_cape_windows_compose_adds_read_only_images_and_disk_work(self):
         raw = (ROOT / "compose.cape-windows.yml").read_text(encoding="utf-8")
-        self.assertIn("tmpfs: !override []", raw)
+        self.assertRegex(raw, r"tmpfs:\s*!override\n")
         stack = compose("compose.cape-windows.yml")
         cape = stack["services"]["cape"]
         self.assertIn("./windows:/app/windows:ro", cape["volumes"])
         self.assertIn("cape-work:/work", cape["volumes"])
         self.assertIn("${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro",
                       cape["volumes"])
-        self.assertEqual(cape["tmpfs"], [])
+        base = compose("compose.cape-managed.yml")["services"]["cape"]
+        self.assertTrue(any(str(entry).startswith("/work:") for entry in base["tmpfs"]))
+        self.assertIn("/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777", base["tmpfs"])
+        # !override replaces the whole base tmpfs list instead of appending: /work tmpfs is gone
+        # and the base /tmp entry is preserved.
+        self.assertEqual(cape["tmpfs"], ["/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777"])
+        self.assertFalse(any(str(entry).startswith("/work:") for entry in cape["tmpfs"]))
         self.assertEqual(cape["pids_limit"], 256)
         self.assertEqual(stack["volumes"], {"cape-work": None})
         for key in ("ports", "privileged", "network_mode"):
             self.assertNotIn(key, cape)
-        base = compose("compose.cape-managed.yml")["services"]["cape"]
-        self.assertTrue(any(str(entry).startswith("/work:") for entry in base["tmpfs"]))
-        # !override replaces the whole base tmpfs list instead of appending, so /work tmpfs is gone.
-        self.assertEqual(cape["tmpfs"], [])
-        self.assertNotIn("/work:", str(cape["tmpfs"]))

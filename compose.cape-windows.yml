@@ -4,7 +4,8 @@ services:
       - ./windows:/app/windows:ro
       - cape-work:/work
       - "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"
-    tmpfs: !override []
+    tmpfs: !override
+      - "/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777"
     pids_limit: 256
 volumes:
   cape-work:
