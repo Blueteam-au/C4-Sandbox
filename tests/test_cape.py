@@ -150,7 +150,8 @@ class ReportTests(unittest.TestCase):
         bounded = report(path.read_bytes(), max_events=3)
         self.assertTrue(bounded["truncated"])
         self.assertLessEqual(len(bounded["events"]), 3)
-        for options in ({"task_id": 8}, {"sha256": "d" * 64}):
+        for options in ({"task_id": 8}, {"sha256": "d" * 64},
+                        {"task_id": 7}, {"sha256": "c" * 64}):
             with self.assertRaises(ReportError):
                 report(path.read_bytes(), **options)
         oversized = deepcopy(raw)

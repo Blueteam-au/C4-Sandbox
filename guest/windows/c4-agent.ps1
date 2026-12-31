@@ -279,8 +279,21 @@ function Find-C4SeedPath {
     return (Join-Path ($volume.DeviceID + '\') 'c4.json')
 }
 
+function Wait-C4SeedPath([int]$Attempts = 10, [int]$DelayMilliseconds = 500) {
+    $last = $null
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        try {
+            return (Find-C4SeedPath)
+        } catch {
+            $last = $_
+            if ($attempt -lt $Attempts) { Start-Sleep -Milliseconds $DelayMilliseconds }
+        }
+    }
+    throw $last
+}
+
 function Invoke-C4Agent {
-    $seed = Read-C4Seed (Find-C4SeedPath)
+    $seed = Read-C4Seed (Wait-C4SeedPath)
     Set-C4Network $seed
     Invoke-C4License $seed
     Start-C4Cape

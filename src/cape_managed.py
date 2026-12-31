@@ -157,9 +157,10 @@ async def analyse_managed(name, sample, entry, progress, live):
         else:
             (WORK / "vm.json").write_text(json.dumps(vm_command(entry, task)))
         socket = WORK / "sockets" / f"task-{task}" / "stream.sock"
+        display = cape_windows.display_path(WORK) if platform == "windows" else WORK / "display"
         try:
             async with cape_process("analysis", "cuckoo.py", "-m", "1") as scheduler:
-                while scheduler.returncode is None and not (WORK / "display").is_socket():
+                while scheduler.returncode is None and not display.is_socket():
                     await asyncio.sleep(0.1)
                 await progress(task, "running")
                 for _ in range(50):

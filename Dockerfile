@@ -65,7 +65,7 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no
     && rm -rf /var/lib/apt/lists/* && groupadd -g 10001 cape && useradd -u 10001 -g cape -d /work cape
 COPY --from=cape-build /opt/ /opt/
 COPY --chmod=0644 src/catalog.py src/environments.py src/cape_report.py src/cape_live.py src/cape_worker.py \
-    src/egress.py src/cape_managed.py src/cape_network.py src/worker.py ./
+    src/egress.py src/cape_managed.py src/cape_network.py src/cape_windows.py src/windows_images.py src/worker.py ./
 COPY --chmod=0644 cape_host/__init__.py cape_host/evidence.py cape_host/server.py ./cape_host/
 RUN chmod 0755 /app/cape_host && ln -s /work/index_memory.yarc /opt/CAPEv2/data/yara/index_memory.yarc \
     && setpriv --reuid=10001 --regid=10001 --clear-groups python3 -c "import cape_host.server"

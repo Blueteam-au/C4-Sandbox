@@ -239,14 +239,14 @@ class CapeWindowsTests(unittest.TestCase):
             swtpm_socket=swtpm_socket,
         )
         self.assertEqual(cmd[0], "qemu-system-x86_64")
-        self.assertIn("q35,accel=kvm", cmd)
-        self.assertEqual(cmd[cmd.index("-machine") + 1], "q35,accel=kvm")
+        self.assertEqual(cmd[cmd.index("-machine") + 1], "q35,accel=kvm,smm=on")
         self.assertIn("on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny", cmd)
         self.assertEqual(cmd[cmd.index("-smp") + 1], "2")
         self.assertEqual(cmd[cmd.index("-m") + 1], "4096")
         self.assertIn(f"unix:{job_dir}/display", cmd)
         self.assertIn("VGA,xres=1280,yres=720", cmd)
         joined = " ".join(cmd)
+        self.assertIn("driver=cfi.pflash01,property=secure,value=on", cmd)
         self.assertIn(f"if=pflash,format=raw,readonly=on,file={cape_windows.OVMF_CODE_SECBOOT}", cmd)
         self.assertIn(f"if=pflash,format=raw,file={ovmf_vars}", cmd)
         self.assertIn(f"socket,id=swtpm,path={swtpm_socket}", joined)
@@ -285,6 +285,20 @@ class CapeWindowsTests(unittest.TestCase):
         self.assertNotIn("52:54:00:12:34:57", offline_joined)
         self.assertIn("52:54:00:12:34:56", offline_joined)
 
+        alternate = deepcopy(self.config)
+        alternate["linux"]["guest_cidr"] = "10.0.42.0/24"
+        alternate_cmd = qemu_command(
+            job_dir,
+            self.profiles["windows-11-cape"],
+            web_settings(),
+            self.image_client,
+            seed,
+            ovmf_vars=ovmf_vars,
+            swtpm_socket=swtpm_socket,
+            config=alternate,
+        )
+        self.assertIn("user,id=web,net=10.0.42.0/24,ipv6=off", alternate_cmd)
+
         server = qemu_command(
             job_dir,
             self.profiles["windows-server-2025-cape"],
@@ -295,9 +309,29 @@ class CapeWindowsTests(unittest.TestCase):
             swtpm_socket=None,
         )
         server_joined = " ".join(server)
+        self.assertEqual(server[server.index("-machine") + 1], "q35,accel=kvm")
         self.assertNotIn("pflash", server_joined)
         self.assertNotIn("OVMF", server_joined)
         self.assertNotIn("tpm", server_joined)
+        self.assertNotIn("smm=on", server_joined)
+
+        uefi_server = dict(self.image_server, firmware="uefi")
+        uefi_vars = job_dir / "OVMF_VARS.fd"
+        uefi = qemu_command(
+            job_dir,
+            self.profiles["windows-server-2025-cape"],
+            web_settings(),
+            uefi_server,
+            seed,
+            ovmf_vars=uefi_vars,
+            swtpm_socket=None,
+        )
+        uefi_joined = " ".join(uefi)
+        self.assertEqual(uefi[uefi.index("-machine") + 1], "q35,accel=kvm")
+        self.assertIn(f"if=pflash,format=raw,readonly=on,file={cape_windows.OVMF_CODE}", uefi)
+        self.assertNotIn("OVMF_CODE_4M.secboot.fd", uefi_joined)
+        self.assertNotIn("smm=on", uefi_joined)
+        self.assertNotIn("cfi.pflash01", uefi_joined)
 
         invalid = dict(self.image_client, firmware="bios")
         with self.assertRaises(ValueError):
@@ -477,6 +511,7 @@ class CapeWindowsTests(unittest.TestCase):
                     profiles=self.profiles,
                 )
         self.assertFalse(stale.exists())
+        self.assertFalse((work / "input" / "sample.bin").exists())
 
     def test_swtpm_lifecycle_and_cleanup_remove_all_work_state(self):
         job_dir = self.base / "job"

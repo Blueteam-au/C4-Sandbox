@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import socket
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -91,14 +92,44 @@ class FakeSession:
         pass
 
 
-def display_socket(work):
-    path = work / "display"
+def display_socket(work, name="display"):
+    path = work / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(path))
     return server
 
 
 class ManagedTests(TestCase):
+    def test_managed_worker_config_enables_linux_and_windows_processing(self):
+        import configparser
+
+        root = Path(__file__).resolve().parents[1]
+        config = configparser.ConfigParser()
+        config.read(root / "cape_host" / "managed" / "processing.conf")
+        self.assertEqual(config["behavior"]["enabled"], "yes")
+        self.assertEqual(config["behavior"]["processtree"], "yes")
+        self.assertEqual(config["behavior"]["summary"], "yes")
+        self.assertEqual(config["strace"]["enabled"], "yes")
+        self.assertEqual(config["strace"]["platform"], "linux")
+        self.assertEqual(config["procmemory"]["enabled"], "no")
+
+    def test_cape_managed_dockerfile_copies_worker_modules(self):
+        root = Path(__file__).resolve().parents[1]
+        dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+        match = re.search(
+            r"^FROM\s+\S+\s+AS\s+cape-managed\s*$(.*?)(?=^FROM\s|\Z)",
+            dockerfile,
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        for module in (
+            "catalog.py", "environments.py", "cape_report.py", "cape_live.py", "cape_worker.py",
+            "egress.py", "cape_managed.py", "cape_network.py", "cape_windows.py", "windows_images.py",
+            "worker.py",
+        ):
+            with self.subTest(module=module):
+                self.assertRegex(match.group(1), rf"src/{re.escape(module)}\b")
     def test_managed_overlay_isolated_and_no_persistent_analysis_volume(self):
         root = Path(__file__).resolve().parents[1]
         service = yaml.safe_load((root / "compose.cape-managed.yml").read_text())["services"]["cape"]
@@ -297,7 +328,7 @@ class ManagedTests(TestCase):
                 (work / "task").write_text("42")
                 (work / "sockets" / "task-42").mkdir(parents=True)
                 (work / "vm.json").write_text('["from-prepare-job"]')
-                display = display_socket(work)
+                display = display_socket(work, "windows-guest/display")
                 events = []
                 swtpm_process = MagicMock()
                 scheduler = SimpleNamespace(
@@ -365,7 +396,7 @@ class ManagedTests(TestCase):
             report = work / "storage" / "analyses" / "42" / "reports" / "report.json"
             report.parent.mkdir(parents=True)
             report.write_bytes(b'{"report": true}')
-            display = display_socket(work)
+            display = display_socket(work, "windows-guest/display")
             events = []
             scheduler = SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
 
@@ -411,3 +442,64 @@ class ManagedTests(TestCase):
             cleanup_work_mock.assert_called_once_with()
             start_swtpm.assert_not_called()
             stop_swtpm.assert_not_called()
+
+    def test_windows_analyse_waits_for_windows_display_socket(self):
+        config = windows_managed_config()
+        with TemporaryDirectory() as temp:
+            work = Path(temp)
+            (work / "task").write_text("42")
+            (work / "sockets" / "task-42").mkdir(parents=True)
+            report = work / "storage" / "analyses" / "42" / "reports" / "report.json"
+            report.parent.mkdir(parents=True)
+            report.write_bytes(b'{"report": true}')
+            events = []
+            servers = []
+            scheduler = SimpleNamespace(returncode=None, wait=AsyncMock(return_value=0))
+            sleeps = 0
+
+            async def fake_sleep(delay):
+                nonlocal sleeps
+                sleeps += 1
+                if sleeps > 2:
+                    raise AssertionError("Windows analysis waited on the wrong display socket.")
+                servers.append(display_socket(work, "windows-guest/display"))
+
+            @asynccontextmanager
+            async def fake_process(stage, *arguments):
+                events.append(("stage", stage))
+                yield scheduler if stage == "analysis" else None
+
+            class Session(FakeSession):
+                pass
+
+            live = SimpleNamespace(verifier="c4live-example", start=MagicMock(), stop=AsyncMock())
+            entry = deepcopy(WINDOWS_ENTRY) | {"profile": "windows-server-2025-cape",
+                                               "settings": dict(WINDOWS_SETTINGS)}
+
+            async def progress(task, phase):
+                events.append(("progress", phase))
+                if phase == "running":
+                    scheduler.returncode = 0
+
+            try:
+                with (
+                    patch("cape_managed.WORK", work),
+                    patch.dict(CAPE, config["cape"]),
+                    patch("cape_managed.prepare"),
+                    patch("cape_managed.cape_process", fake_process),
+                    patch("cape_managed.aiohttp.ClientSession", Session),
+                    patch("cape_managed.asyncio.sleep", fake_sleep),
+                    patch("cape_managed.load_report", return_value={"loaded": True}),
+                    patch("cape_managed.cape_windows.start_swtpm"),
+                    patch("cape_managed.cape_windows.stop_swtpm"),
+                    patch("cape_managed.cape_windows.cleanup_work"),
+                ):
+                    result = asyncio.run(analyse_managed("sample.bin", b"payload", entry, progress, live))
+            finally:
+                for server in servers:
+                    server.close()
+
+            self.assertEqual(result, {"loaded": True})
+            self.assertEqual(sleeps, 1)
+            self.assertLess(events.index(("stage", "analysis")), events.index(("progress", "running")))
+            self.assertFalse((work / "display").exists())

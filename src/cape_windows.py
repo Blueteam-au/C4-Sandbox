@@ -77,6 +77,10 @@ def check_free_space(work, disk_gib):
         raise ValueError("Insufficient space for Windows overlay.")
 
 
+def display_path(work=Path("/work")):
+    return Path(work) / "windows-guest" / "display"
+
+
 def _validate_image(image):
     firmware = image.get("firmware")
     secure_boot = bool(image.get("secure_boot"))
@@ -89,18 +93,21 @@ def _validate_image(image):
         raise ValueError("Windows client images require UEFI, Secure Boot and TPM.")
 
 
-def qemu_command(job_dir, profile, settings, image, seed, *, ovmf_vars, swtpm_socket):
+def qemu_command(job_dir, profile, settings, image, seed, *, ovmf_vars, swtpm_socket,
+                 config=CONFIG):
     job_dir = Path(job_dir)
     seed = Path(seed)
     _validate_image(image)
+    secure_boot = bool(image.get("secure_boot"))
     resolution = _setting(settings, "resolution")
     try:
         width, height = resolution.split("x")
     except (AttributeError, ValueError) as error:
         raise ValueError("Invalid Windows guest resolution.") from error
+    machine = "q35,accel=kvm,smm=on" if secure_boot else "q35,accel=kvm"
     command = [
         "qemu-system-x86_64", "-no-user-config", "-nodefaults", "-no-reboot",
-        "-machine", "q35,accel=kvm", "-cpu", "host",
+        "-machine", machine, "-cpu", "host",
         "-m", str(_setting(settings, "memory_mib")), "-smp", str(_setting(settings, "vcpus")),
         "-sandbox", SANDBOX,
         "-display", "none", "-vnc", f"unix:{job_dir}/display",
@@ -110,7 +117,10 @@ def qemu_command(job_dir, profile, settings, image, seed, *, ovmf_vars, swtpm_so
     if image.get("firmware") == "uefi":
         if ovmf_vars is None:
             raise ValueError("UEFI firmware requires OVMF variables.")
-        code = OVMF_CODE_SECBOOT if image.get("secure_boot") else OVMF_CODE
+        code = OVMF_CODE_SECBOOT if secure_boot else OVMF_CODE
+        if secure_boot:
+            # Debian's secboot OVMF requires SMM and a secure pflash mapping.
+            command.extend(["-global", "driver=cfi.pflash01,property=secure,value=on"])
         command.extend([
             "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,file={ovmf_vars}",
@@ -129,7 +139,7 @@ def qemu_command(job_dir, profile, settings, image, seed, *, ovmf_vars, swtpm_so
     ])
     network = _setting(settings, "network", getattr(profile, "network", None))
     if network == "web":
-        lan = IPv4Network(CONFIG["linux"]["guest_cidr"])
+        lan = IPv4Network(config["linux"]["guest_cidr"])
         command.extend([
             "-netdev", f"user,id=web,net={lan},ipv6=off",
             "-device", f"virtio-net-pci,netdev=web,mac={WEB_MAC}",
@@ -146,7 +156,8 @@ def _remove(path):
         shutil.rmtree(path)
 
 
-def prepare_job(name, sample, entry, verifier, *, work=Path("/work"), config=CONFIG, profiles=PROFILES):
+def prepare_job(name, sample, entry, verifier, *, work=Path("/work"), config=CONFIG, profiles=PROFILES,
+                root=None, revision=None):
     if not isinstance(entry, dict) or entry.get("platform") != "windows":
         raise ValueError("Invalid Windows CAPE environment.")
     profile_id = entry.get("profile")
@@ -175,8 +186,8 @@ def prepare_job(name, sample, entry, verifier, *, work=Path("/work"), config=CON
     if (not isinstance(image, dict) or getattr(profile, "image", image_name) != image_name):
         raise ValueError("Windows profile and image do not match.")
 
-    root = Path(ROOT)
-    verify_guest_images(config, root, REVISION)
+    root = Path(ROOT if root is None else root)
+    verify_guest_images(config, root, REVISION if revision is None else revision)
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     check_free_space(work, image["disk_gib"])
@@ -184,10 +195,11 @@ def prepare_job(name, sample, entry, verifier, *, work=Path("/work"), config=CON
     job_dir = work / "windows-guest"
     _remove(job_dir)
     job_dir.mkdir()
+    input_file = work / "input" / name
     try:
         input_dir = work / "input"
         input_dir.mkdir(parents=True, exist_ok=True)
-        (input_dir / name).write_bytes(sample)
+        input_file.write_bytes(sample)
         base = root / Path(image["path"]).name
         subprocess.run(
             ["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(base),
@@ -204,16 +216,17 @@ def prepare_job(name, sample, entry, verifier, *, work=Path("/work"), config=CON
             swtpm_socket = job_dir / "swtpm.sock"
         seed = make_seed(job_dir, seed_payload(entry, settings, config))
         command = qemu_command(job_dir, profile, settings, image, seed,
-                               ovmf_vars=ovmf_vars, swtpm_socket=swtpm_socket)
+                               ovmf_vars=ovmf_vars, swtpm_socket=swtpm_socket, config=config)
         (work / "vm.json").write_text(json.dumps(command), encoding="utf-8")
     except BaseException:
         shutil.rmtree(job_dir, ignore_errors=True)
+        input_file.unlink(missing_ok=True)
         raise
 
     link = IPv4Network(managed["control_cidr"])
     lan = IPv4Network(config["linux"]["guest_cidr"])
     return {
-        "display": str(job_dir / "display"),
+        "display": str(display_path(work)),
         "ip": str(link[2]),
         "capture_ip": str(lan[15]),
         "http_ports": [80],

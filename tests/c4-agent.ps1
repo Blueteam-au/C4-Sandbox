@@ -101,6 +101,22 @@ try {
     Assert-Equal ($webPlan[1].Gateway) '10.0.2.2' 'web gateway'
     Assert-Equal (@($webPlan[1].Dns) -join ',') '10.0.2.3,10.0.2.4' 'web dns'
 
+    $script:seedLookups = 0
+    function Find-C4SeedPath {
+        $script:seedLookups++
+        if ($script:seedLookups -lt 3) { throw 'C4 seed volume not found.' }
+        return $path
+    }
+    $resolved = Wait-C4SeedPath -Attempts 3 -DelayMilliseconds 0
+    Assert-Equal $resolved $path 'seed path retry result'
+    Assert-Equal $script:seedLookups 3 'seed path retry count'
+    $script:seedLookups = 0
+    function Find-C4SeedPath { $script:seedLookups++; throw 'C4 seed volume not found.' }
+    $exhausted = $false
+    try { Wait-C4SeedPath -Attempts 2 -DelayMilliseconds 0 | Out-Null } catch { $exhausted = $true }
+    if (-not $exhausted) { throw 'Wait-C4SeedPath must fail after bounded attempts' }
+    Assert-Equal $script:seedLookups 2 'seed path bounded attempts'
+
     if ($source -match '(?i)\bInvoke-Expression\b|(?i)(?<![\w-])iex\b') {
         throw 'c4-agent.ps1 must not use Invoke-Expression'
     }

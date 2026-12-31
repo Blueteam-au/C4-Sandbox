@@ -133,8 +133,9 @@ def load_report(data, *, max_bytes, max_events, task_id=None, sha256=None):
     number, file_hash = integer(info.get("id")), digest(target.get("sha256"))
     if not number or not file_hash or info.get("category", "file") != "file":
         raise ReportError("Expected a CAPEv2 file report with a task ID and target SHA-256.")
-    if ((task_id is not None and task_id != number)
-            or (sha256 is not None and file_hash != sha256)):
+    if (task_id is None) != (sha256 is None):
+        raise ReportError("Provide both task ID and SHA-256 to verify a CAPEv2 report.")
+    if task_id is not None and (task_id != number or sha256 != file_hash):
         raise ReportError("CAPEv2 returned a different task or file. The report was discarded.")
 
     behavior, network, cape = (obj(report.get(key)) for key in ("behavior", "network", "CAPE"))
