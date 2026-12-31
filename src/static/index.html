@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>C4 Sandbox</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="/static/mark.svg">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<main id="console">
+  <nav id="rail" aria-label="Task controls">
+    <div class="brand" title="C4 Sandbox"><img alt="C4 Sandbox" src="/static/mark.svg" width="46" height="46"></div>
+    <button id="new"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#plus"></use></svg><span>New task</span></button>
+    <button id="past"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#history"></use></svg><span>History</span></button>
+    <button id="details" disabled><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#report"></use></svg><span>Report</span></button>
+    <button id="capture" disabled><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#camera"></use></svg><span>Snapshot</span></button>
+    <div id="recent" aria-label="Recent tasks"></div>
+    <div class="flex"></div>
+    <button id="help"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#help"></use></svg><span>Help</span></button>
+    <a href="/oauth2/sign_out?rd=/signed-out" id="logout"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#out"></use></svg><span>Sign out</span></a>
+  </nav>
+
+  <section id="workspace" aria-label="Analysis">
+    <section id="screen" aria-label="Guest desktop">
+      <div id="display"></div>
+      <img id="still" alt="Local desktop snapshot" hidden>
+      <div id="desktop-badge" hidden><b></b><span></span><button aria-label="Hide desktop tip" class="square"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#x"></use></svg></button></div>
+      <div id="home">
+        <form id="launch">
+          <div class="form-title">
+            <h1><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#inspect"></use></svg>New analysis</h1>
+            <span><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#lock"></use></svg>Private session</span>
+          </div>
+          <h3>1. Choose a file to analyse</h3>
+          <div class="pick">
+            <label id="drop" for="file">
+              <svg aria-hidden="true" class="icon"><use href="/static/icons.svg#upload"></use></svg>
+              <strong id="filename">Upload file</strong>
+              <span id="filesize">Drop here</span>
+              <input id="file" type="file" disabled>
+            </label>
+            <span class="or">or</span>
+            <button type="button" id="demo" title="Run a harmless example" disabled><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#play"></use></svg><strong>Run example</strong><span>Harmless Bash script</span></button>
+          </div>
+          <h3 class="guest-heading"><label for="profile">2. Guest environment</label><span id="vm-policy" aria-live="polite"></span></h3>
+          <div class="environment">
+            <svg aria-hidden="true" class="icon"><use href="/static/icons.svg#monitor"></use></svg>
+            <select id="profile" aria-describedby="vm-policy" disabled><option>Loading…</option></select>
+            <span id="vm-limit"></span>
+            <button type="button" id="advanced" aria-haspopup="dialog" disabled><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M3 7h6m5 0h7M3 17h11m5 0h2"/><circle cx="11.5" cy="7" r="2.5"/><circle cx="16.5" cy="17" r="2.5"/></svg>Advanced</button>
+          </div>
+          <fieldset>
+            <legend>3. Launch mode</legend>
+            <label><input type="radio" name="mode" value="inspect" checked>Manual inspection</label>
+            <label><input type="radio" name="mode" value="run">Executable</label>
+            <label><input type="radio" name="mode" value="shell">Bash script</label>
+          </fieldset>
+          <div class="actions">
+            <button class="primary" id="start" disabled>Start analysis<svg aria-hidden="true" class="icon"><use href="/static/icons.svg#next"></use></svg></button>
+          </div>
+        </form>
+      </div>
+      <div id="screen-status" hidden>
+        <div id="notice">
+          <span id="loader" hidden></span>
+          <h2 id="notice-title"></h2>
+          <p id="notice-text"></p>
+          <div class="actions">
+            <button id="connect" class="primary" hidden>Reconnect</button>
+            <button id="return" class="primary" hidden><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#plus"></use></svg>New analysis</button>
+            <button id="return-view" hidden>Return to task</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <div id="scrub">
+      <input id="timeline" type="range" aria-label="Show events up to this time" min="0" max="1" value="1" disabled>
+      <output for="timeline" id="scrub-time" hidden></output>
+    </div>
+    <section id="activity" aria-label="Event log">
+      <div id="sources" aria-label="Event sources">
+        <button id="expand-log" class="square" title="Expand event log" aria-label="Expand event log" aria-pressed="false"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#toggle"></use></svg></button>
+        <button data-source="network" aria-pressed="false" title="Network" aria-label="Network"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#network"></use></svg><span>Network</span></button>
+        <button data-source="file" aria-pressed="false" title="Files" aria-label="Files"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#file"></use></svg><span>Files</span></button>
+        <button data-source="debug" aria-pressed="true" title="Debug" aria-label="Debug"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#terminal"></use></svg><span>Debug</span></button>
+      </div>
+      <div id="log">
+        <div class="log-controls">
+          <div id="filters" aria-label="Event types"></div>
+          <button id="clear" hidden></button>
+          <button id="latest" hidden title="Show latest events"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#rewind"></use></svg>Latest</button>
+          <label class="important" title="File changes, network attempts, sample launches and failed calls"><input type="checkbox" id="log-important">Only important</label>
+          <label class="filter-input"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#search"></use></svg><input id="search" type="search" placeholder="Filter by PID, name or path" aria-label="Filter events"></label>
+        </div>
+        <p id="truncated" hidden></p>
+        <div id="scroll">
+          <div class="columns headings" aria-hidden="true"><span>Time</span><span>Result</span><span>PID</span><span>Process</span><span>Operation</span><span id="target-label">Path / Target</span><span></span></div>
+          <ol id="events" aria-label="Events, most recent first"></ol>
+          <p id="empty">Events will appear when the guest starts.</p>
+        </div>
+      </div>
+    </section>
+  </section>
+
+  <aside id="inspector" aria-label="Task and processes">
+    <section id="summary" aria-label="Session details">
+      <div id="tools" aria-label="Desktop tools">
+        <button id="pop" title="Open desktop in a separate window" aria-label="Pop out desktop" disabled><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#external"></use></svg></button>
+        <button id="full" title="Full screen" aria-label="Full screen" disabled><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#full"></use></svg></button>
+        <button id="paste" title="Send text to the desktop" aria-label="Send text" disabled><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#text"></use></svg></button>
+        <button id="upload" title="Upload a file for a new task" aria-label="Upload file"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#upload"></use></svg></button>
+      </div>
+      <div id="task">
+        <div id="strip">Private analysis</div>
+        <div class="guest">
+          <svg aria-hidden="true" class="icon"><use href="/static/icons.svg#monitor"></use></svg>
+          <strong id="guest-name"></strong><span>x86-64</span>
+          <span id="state" role="status">Ready</span>
+        </div>
+        <div id="identity">
+          <button id="name" title="File details" disabled>C4 Sandbox</button>
+          <div class="hashrow"><span id="hash-label">Guest</span><button id="hash" disabled></button></div>
+          <div><b id="date-label">Limit</b> <time id="created"></time></div>
+          <div class="tags"><span id="format">Manual inspection</span><span id="size" hidden></span><span id="network-label"></span></div>
+          <div class="clock"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#clock"></use></svg><time id="timer">—</time><small id="timer-label">Time limit</small></div>
+        </div>
+        <div class="task-actions">
+          <span id="before-task"></span>
+          <a id="report" download hidden><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#download"></use></svg>Download JSON</a>
+          <button id="stop" hidden><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#stop"></use></svg><span>End session</span></button>
+          <button id="restart" hidden><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#plus"></use></svg>New task</button>
+        </div>
+        <div id="meters">
+          <div id="cpu"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#cpu"></use></svg>CPU <strong>—</strong><div class="gauge"><i></i></div></div>
+          <div id="ram"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#ram"></use></svg>RAM <strong>—</strong><div class="gauge"><i></i></div></div>
+        </div>
+      </div>
+    </section>
+    <section id="processes" aria-label="Process tree">
+      <div id="side-tabs" aria-label="Inspection panels">
+        <button data-view="tree" aria-pressed="true">Processes <span>0</span></button>
+        <button data-view="changes" aria-pressed="false">Files <span>0</span></button>
+        <button data-view="sockets" aria-pressed="false">Network <span>0</span></button>
+      </div>
+      <div class="tree-tools">
+        <label class="filter-input"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#search"></use></svg><input type="search" id="process-search" aria-label="Filter processes" placeholder="Filter by PID or name"></label>
+        <label class="important" title="File changes outside /dev, network attempts, failed calls, the sample and their ancestors"><input type="checkbox" id="important">Only important</label>
+      </div>
+      <div id="tree"><p>No processes yet.</p></div>
+      <section id="peek" aria-label="Process details" hidden>
+        <div class="peek-title"><strong>Process details</strong><span id="peek-pid"></span><button class="square" id="dismiss-pid" aria-label="Close process details"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#x"></use></svg></button></div>
+        <div class="peek-body">
+          <div id="peek-overview"></div>
+          <h3>Command line <button id="copy-cmd" title="Copy command line" aria-label="Copy command line"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#copy"></use></svg></button></h3>
+          <pre id="command"></pre>
+          <div class="actions"><button id="more">More Info</button><button id="follow">Filter events</button></div>
+        </div>
+      </section>
+    </section>
+  </aside>
+
+  <footer>
+    <button id="status-event" disabled><span id="status-kind">Ready</span><strong id="status-pid"></strong><span id="status-message">Start a task to see activity.</span></button>
+    <span id="count"></span>
+    <span id="capacity" role="status">Checking workers…</span>
+  </footer>
+  <div id="mobile-tabs">
+    <button data-pane="activity" aria-pressed="true"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#pulse"></use></svg>Events</button>
+    <button data-pane="processes" aria-pressed="false"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#tree"></use></svg>Processes</button>
+  </div>
+  <p id="hint" class="sr" role="status"></p>
+  <div id="error" role="alert" hidden><span></span><button aria-label="Dismiss message"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#x"></use></svg></button></div>
+</main>
+
+<dialog id="drawer" aria-labelledby="panel-title">
+  <div class="dialog-title"><h2 id="panel-title"></h2><button class="square" id="close" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#x"></use></svg></button></div>
+  <form id="vm-panel" hidden>
+    <h3 id="vm-title"></h3>
+    <p id="vm-network"></p>
+    <div class="vm-fields">
+      <label>Processors<select name="vcpus"></select></label>
+      <label>Memory<select name="memory_mib"></select></label>
+      <label>Resolution<select name="resolution"></select></label>
+      <label>Session length<select name="duration"></select></label>
+    </div>
+    <p id="vm-coverage"></p>
+    <label class="remember"><input id="remember-vm" type="checkbox">Remember these settings for this OS on this device</label>
+    <div class="actions">
+      <button type="button" id="defaults">Restore defaults</button>
+      <button type="button" id="vm-cancel">Cancel</button>
+      <button type="submit" class="primary">Apply</button>
+    </div>
+  </form>
+  <div id="history-panel" hidden>
+    <label class="filter-input"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#search"></use></svg><input type="search" id="history-search" aria-label="Search history" placeholder="Search by filename, OS or SHA-256"></label>
+    <div id="history"></div>
+    <p id="report-retention"></p>
+  </div>
+  <div id="file-panel" hidden>
+    <dl id="file-info"></dl>
+    <div class="actions"><button id="copy"><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#copy"></use></svg>Copy SHA-256</button><a id="save" class="primary" download><svg aria-hidden="true" class="icon"><use href="/static/icons.svg#download"></use></svg>Download JSON</a></div>
+  </div>
+  <div id="process-panel" hidden>
+    <div class="process-menu">
+      <div id="process-categories"></div>
+      <h3>Switch process</h3>
+      <div id="process-switch"></div>
+    </div>
+    <div class="process-bio">
+      <h3>Captured activity</h3>
+      <div id="process-stats"></div>
+      <h3>Process information</h3>
+      <dl id="process-info"></dl>
+    </div>
+    <div class="process-data">
+      <h3>Timeline of the process <span id="process-time"></span></h3>
+      <input type="range" id="process-timeline" aria-label="Process timeline" min="0" max="1" value="1">
+      <div class="event-mode">
+        <span id="process-total"></span>
+        View
+        <button id="group" aria-pressed="true" title="Combine events with the same operation, target and result">Group</button>
+        <button id="deep" aria-pressed="false" title="Show every event in order">Deep</button>
+      </div>
+      <ol id="process-events"></ol>
+    </div>
+  </div>
+  <div id="help-panel" hidden>
+    <h3>Interactive desktop</h3>
+    <p>Choose an operating system, then use Advanced to configure the desktop and time limit. The timer starts when the guest is ready and continues if you close the tab. Click inside the desktop to type. Closing the Linux terminal ends that task.</p>
+    <h3>Follow a process</h3>
+    <p>Choose a process to see its details. Use its counters or Filter events to narrow the log. Select the PID chip above the table to clear the filter. More Info lets you group repeated calls or inspect each one in order.</p>
+    <p>Only important shows the sample, network attempts, file changes outside /dev, failed calls and their ancestors. This filter makes no threat assessment.</p>
+    <h3>Review the trace</h3>
+    <p>Drag the timeline to review earlier events while the VM keeps running. Select Latest to resume. Expand an event for details. After a task ends, move across the desktop to preview frames and click to jump to that time. Previews stay in this tab and are discarded on reload or task change.</p>
+    <p>Linux traces follow the terminal and its descendants. Windows Security records process starts, audited workspace access and network decisions for the analyst. File details shows any detected gaps. A quiet trace cannot establish that a file is safe.</p>
+    <h3>Internet access</h3>
+    <p>Guests with web access can send data to public sites. Check Advanced for the selected policy before starting. Choose an offline profile when a file must stay isolated.</p>
+    <h3>Private tasks</h3>
+    <p>Only use files you are authorised to inspect. Open File details for the location inside the guest. Reports include arguments that may be sensitive. Snapshots are saved to this device.</p>
+  </div>
+  <form id="text-panel" hidden>
+    <label for="text">Type a single line into the guest’s focused window</label>
+    <input type="text" id="text" maxlength="256" autocomplete="off" spellcheck="false" required>
+    <p>Check which window has focus first. Only printable ASCII is supported. Enter is never sent.</p>
+    <button class="primary" type="submit">Send text</button>
+  </form>
+  <div id="active-panel" hidden>
+    <p>You already have a task in progress. End it before starting a new one. A new task always uses a fresh guest.</p>
+    <div class="actions"><button id="resume">View current task</button><button id="end-new">End and start new task</button></div>
+  </div>
+</dialog>
+</body>
+</html>

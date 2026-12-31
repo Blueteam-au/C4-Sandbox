@@ -1,0 +1,32 @@
+services:
+  egress:
+    build:
+      context: .
+      target: egress
+    restart: unless-stopped
+    labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
+    networks: [guests]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 16
+    mem_limit: 96m
+    environment:
+      C4_GUEST_NAMESPACE: "1"
+      C4_DENY_IPS: "${C4_DENY_IPS:?}"
+    volumes: [policy:/policy, "./environments.json:/app/environments.json:ro"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "from worker import require_policy; require_policy()"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+  worker:
+    network_mode: service:egress
+    depends_on:
+      egress: {condition: service_healthy, restart: true}
+    volumes: [policy:/policy:ro]
+networks:
+  guests:
+volumes:
+  policy:

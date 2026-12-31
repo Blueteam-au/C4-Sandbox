@@ -1,0 +1,92 @@
+#!/bin/bash
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DISPLAY=:0 LANG="$C4_LANG"
+mkdir -p /proc /sys /dev /run
+mount -t devtmpfs devtmpfs /dev
+exec </dev/null >/dev/ttyS1 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts -o gid=5,mode=620
+mount -t tmpfs tmpfs /dev/shm
+hostname "$C4_HOST"
+printf '127.0.0.1 localhost %s\n' "$C4_HOST" > /etc/hosts
+ip link set lo up
+stty -F /dev/ttyS0 raw -echo 115200
+while read -r module; do insmod "$module"; done < /opt/c4/modules
+if [[ $C4_NETWORK == web ]]; then
+  ip addr add "$C4_ADDRESS" dev eth0
+  ip link set eth0 up
+  ip route add default via "$C4_GATEWAY"
+  IFS=, read -ra resolvers <<< "$C4_DNS"
+  printf 'nameserver %s\n' "${resolvers[@]}" > /etc/resolv.conf
+fi
+# The emulated PS/2 mouse may appear after the keyboard.
+for _ in {1..100}; do
+  for dev in /sys/class/input/event*; do
+    case "$(cat "$dev/device/name")" in
+      *[Kk]eyboard*) ln -sf "/dev/input/${dev##*/}" /dev/keyboard ;;
+      *[Mm]ouse*) ln -sf "/dev/input/${dev##*/}" /dev/mouse ;;
+    esac
+  done
+  if [[ -c /dev/keyboard && -c /dev/mouse ]]; then break; fi
+  sleep .1
+done
+test -c /dev/keyboard
+test -c /dev/mouse
+mv /sample /home/analyst/sample
+chmod 0700 /home/analyst/sample
+Xorg :0 -config /opt/c4/xorg.conf -noreset -nolisten tcp -ac vt1 &
+for _ in {1..100}; do
+  if xdpyinfo >/dev/null 2>&1; then break; fi
+  sleep .1
+done
+xdpyinfo >/dev/null
+xrandr -s "$C4_DISPLAY"
+xsetroot -solid '#0e2842'
+cd /home/analyst
+export HOME=/home/analyst USER=analyst LOGNAME=analyst C4_NETWORK
+setpriv --reuid=analyst --regid=analyst --init-groups --no-new-privs jwm -f /opt/c4/jwmrc &
+# Trace the interactive subtree, including the submitted file and later terminal commands.
+# strace can write one line in several syscalls. Frame each complete record
+# below PIPE_BUF before multiplexing it with the independent resource meter.
+mkfifo -m 0600 /run/c4-trace /run/c4-events
+echo C4_READY > /dev/ttyS0
+cat /run/c4-events > /dev/ttyS0 &
+sender=$!
+# Sample guest resources outside the traced terminal. Only percentages travel
+# on the existing one-way serial link. Never report the host's utilisation.
+(
+  last_idle=0 last_total=0
+  while read -r _ user nice system idle wait irq softirq steal _ < /proc/stat; do
+    total=$((user + nice + system + idle + wait + irq + softirq + steal))
+    free=$((idle + wait))
+    if ((last_total > 0 && total > last_total)); then
+      cpu=$((100 - 100 * (free - last_idle) / (total - last_total)))
+      while read -r key value _; do
+        case "$key" in
+          MemTotal:) ram=$value ;;
+          MemAvailable:) printf 'C4_LOAD %d %d\n' "$cpu" "$((100 - value * 100 / ram))"; break ;;
+        esac
+      done < /proc/meminfo
+    fi
+    last_idle=$free last_total=$total
+    sleep 1
+  done
+) > /run/c4-events &
+meter=$!
+(
+  export LC_ALL=C
+  while IFS= read -r line; do printf '%.1024s\n' "$line"; done
+) < /run/c4-trace > /run/c4-events &
+framer=$!
+strace -qq -f -u analyst -s 160 -o /run/c4-trace \
+  -e trace=execve,execveat,clone,clone3,fork,vfork,open,openat,openat2,creat,rename,renameat,renameat2,unlink,unlinkat,mkdir,mkdirat,rmdir,chmod,connect,bind,sendto \
+  xterm -title 'Analysis terminal' -geometry 82x21+48+46 -fa 'DejaVu Sans Mono' -fs 13 \
+  -b 16 -bg '#071525' -fg '#e4f2ff' -cr '#57d6ff' -e /opt/c4/session
+wait "$framer"
+kill "$meter"
+wait "$sender"
+echo C4_DONE > /dev/ttyS0
+sleep 1
+echo o > /proc/sysrq-trigger

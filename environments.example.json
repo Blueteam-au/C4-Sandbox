@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "default_profile": "debian-13",
+  "limits": {
+    "upload_mib": 8,
+    "parallel_uploads": 4,
+    "upload_timeout": 30,
+    "queued_jobs": 32,
+    "pending_mib": 64,
+    "queue_timeout": 600,
+    "events": 2048,
+    "retained_reports": 64,
+    "retention": 1800
+  },
+  "web": {
+    "tcp_ports": [80, 443],
+    "dns": ["1.1.1.1", "9.9.9.9"],
+    "blocked_hosts": ["sandbox.example.org", "id.example.org"],
+    "blocked_cidrs": [],
+    "connections_per_second": 60
+  },
+  "linux": {
+    "workers": 2,
+    "worker_memory_mib": 3072,
+    "worker_cpus": 2,
+    "scratch_mib": 320,
+    "hostname": "sandbox",
+    "locale": "C.UTF-8",
+    "timezone": "UTC",
+    "guest_cidr": "10.0.2.0/24",
+    "boot_timeout": 90,
+    "modes": ["inspect", "run", "shell"],
+    "packages": [
+      "cpio", "kmod", "strace", "xserver-xorg-core", "xserver-xorg-input-evdev",
+      "xterm", "x11-utils", "x11-xserver-utils", "xfonts-base", "jwm",
+      "fonts-dejavu-core", "file", "procps", "iproute2", "less", "ca-certificates", "curl", "tzdata"
+    ],
+    "modules": ["bochs", "evdev", "psmouse", "virtio_pci", "virtio_net"],
+    "images": {
+      "debian-13": {
+        "base": "debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979",
+        "os_release": "debian:13",
+        "kernel": "linux-image-amd64",
+        "module_packages": [],
+        "default_user": ""
+      },
+      "ubuntu-24.04": {
+        "base": "ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
+        "os_release": "ubuntu:24.04",
+        "kernel": "linux-image-virtual",
+        "module_packages": ["linux-modules", "linux-modules-extra"],
+        "default_user": "ubuntu"
+      }
+    }
+  },
+  "windows": {
+    "workers": 0,
+    "deployment": "",
+    "deployment_tag": "C4SandboxDeployment",
+    "region": "ap-southeast-2",
+    "vpc_cidr": "10.239.0.0/23",
+    "role_arn": "",
+    "subnet": "",
+    "security_group": "",
+    "collector_port": 9444,
+    "boot_timeout": 600,
+    "modes": ["inspect"],
+    "images": {
+      "server-2025": {
+        "ami": "",
+        "name_prefix": "Windows_Server-2025-English-Full-Base-",
+        "instance_type": "m6i.large",
+        "disk_gib": 30
+      }
+    }
+  },
+  "hardware": {
+    "standard": {
+      "vcpus": [1, 2],
+      "memory_mib": [1536, 2048],
+      "resolution": ["1280x720", "1024x768", "1600x900"],
+      "duration": [300, 120, 600]
+    },
+    "server": {
+      "vcpus": [2],
+      "memory_mib": [8192],
+      "resolution": ["1280x720", "1024x768", "1600x900"],
+      "duration": [300, 120, 600]
+    }
+  },
+  "profiles": [
+    {
+      "id": "debian-13",
+      "label": "Debian 13",
+      "pool": "linux",
+      "image": "debian-13",
+      "hardware": "standard",
+      "network": "web"
+    },
+    {
+      "id": "ubuntu-24.04",
+      "label": "Ubuntu 24.04 LTS",
+      "pool": "linux",
+      "image": "ubuntu-24.04",
+      "hardware": "standard",
+      "network": "web"
+    },
+    {
+      "id": "windows-server-2025",
+      "label": "Windows Server 2025",
+      "pool": "windows",
+      "image": "server-2025",
+      "hardware": "server",
+      "network": "web"
+    }
+  ]
+}

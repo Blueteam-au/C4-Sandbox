@@ -1,0 +1,221 @@
+"""Read the operator's environment catalog. Browser input can only select catalog entries."""
+
+from dataclasses import dataclass
+from ipaddress import IPv4Address, IPv4Network
+import json
+import re
+
+
+@dataclass(frozen=True)
+class Settings:
+    vcpus: int
+    memory_mib: int
+    resolution: str
+    duration: int
+
+
+SETTING_KEYS = tuple(Settings.__annotations__)
+PRIVATE_LANS = tuple(IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+@dataclass(frozen=True)
+class Profile:
+    id: str
+    label: str
+    pool: str
+    image: str
+    network: str
+    web_ports: tuple
+    modes: tuple
+    boot_timeout: int
+    vcpus: tuple
+    memory_mib: tuple
+    resolution: tuple
+    duration: tuple
+
+    @property
+    def path(self):
+        return "/home/analyst/sample" if self.pool == "linux" else r"C:\Sandbox\sample.bin"
+
+    @property
+    def coverage(self):
+        if self.pool == "linux":
+            return "Selected system calls in the terminal subtree. Attempts can fail."
+        return "Windows Security events for analyst processes, audited workspace writes and connection decisions."
+
+    @property
+    def connectivity(self):
+        if self.network == "offline":
+            return "Offline"
+        protocols = [{80: "HTTP", 443: "HTTPS"}[port] for port in self.web_ports]
+        return "Public " + ", ".join(protocols) + " and DNS"
+
+    def describe(self):
+        return dict(id=self.id, label=self.label, pool=self.pool, modes=self.modes,
+                    path=self.path, network=self.network, connectivity=self.connectivity, coverage=self.coverage,
+                    choices={key: getattr(self, key) for key in SETTING_KEYS})
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def number(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def fields(obj, names, section):
+    require(isinstance(obj, dict) and set(obj) == set(names.split()), f"Invalid fields in {section}.")
+
+
+def identifier(name):
+    return isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,47}", name)
+
+
+def unique_list(items):
+    return isinstance(items, list) and len(items) == len(set(items))
+
+
+def check_network(web):
+    fields(web, "tcp_ports dns blocked_hosts blocked_cidrs connections_per_second", "web")
+    for key in ("tcp_ports", "dns", "blocked_hosts", "blocked_cidrs"):
+        require(unique_list(web[key]), f"Expected a list of distinct values in web.{key}.")
+    require(web["tcp_ports"] and all(type(p) is int and p in (80, 443) for p in web["tcp_ports"]),
+            "Only public web ports are permitted.")
+    require(1 <= len(web["dns"]) <= 3 and all(isinstance(ip, str) and IPv4Address(ip).is_global
+            and not IPv4Address(ip).is_multicast for ip in web["dns"]), "Use public IPv4 DNS resolvers.")
+    require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", host) for host in web["blocked_hosts"]),
+            "Invalid blocked hostname.")
+    for network in web["blocked_cidrs"]:
+        require(isinstance(network, str) and str(IPv4Network(network)) == network
+                and not any(IPv4Address(ip) in IPv4Network(network) for ip in web["dns"]),
+                "Use canonical IPv4 deny ranges that exclude the configured DNS resolvers.")
+    require(number(web["connections_per_second"], 1, 500), "Invalid web connection limit.")
+
+
+def check_linux(pool):
+    fields(pool, "workers worker_memory_mib worker_cpus scratch_mib hostname locale timezone guest_cidr "
+           "boot_timeout modes packages modules images", "linux")
+    require(number(pool["workers"], 0, 32) and number(pool["worker_cpus"], 1, 64)
+            and number(pool["worker_memory_mib"], 2048, 262144) and number(pool["scratch_mib"], 128, 8192),
+            "Invalid Linux worker limits.")
+    require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,62}", pool["hostname"])
+            and re.fullmatch(r"[a-zA-Z0-9_.-]+", pool["locale"])
+            and re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", pool["timezone"]),
+            "Invalid Linux hostname, locale or time zone.")
+    lan = IPv4Network(pool["guest_cidr"])
+    require(lan.prefixlen == 24 and any(lan.subnet_of(item) for item in PRIVATE_LANS),
+            "Choose a private /24 for the virtual LAN.")
+    require(isinstance(pool["images"], dict) and unique_list(pool["packages"]) and pool["packages"]
+            and unique_list(pool["modules"]) and pool["modules"], "Invalid Linux image, package or module list.")
+    for name, image in pool["images"].items():
+        fields(image, "base os_release kernel module_packages default_user", name)
+        require(identifier(name) and unique_list(image["module_packages"])
+                and re.fullmatch(r"[a-z0-9][a-z0-9/:._-]*@sha256:[0-9a-f]{64}", image["base"])
+                and re.fullmatch(r"[a-z0-9.-]+:[0-9.]+", image["os_release"])
+                and re.fullmatch(r"[a-z0-9_-]*", image["default_user"]), "Invalid Linux image.")
+        for package in [image["kernel"], *image["module_packages"], *pool["packages"], *pool["modules"]]:
+            require(re.fullmatch(r"[a-z0-9][a-z0-9+._-]*", package), "Invalid package or module.")
+
+
+def check_windows(pool, *, resolved=False):
+    fields(pool, "workers deployment deployment_tag region vpc_cidr role_arn subnet security_group collector_port boot_timeout modes images", "windows")
+    require(number(pool["workers"], 0, 8) and number(pool["collector_port"], 1024, 65535),
+            "Invalid Windows capacity or collector port.")
+    require(re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", pool["deployment_tag"])
+            and pool["deployment_tag"] not in {"C4SandboxPool", "C4SandboxLease"}, "Invalid deployment tag.")
+    network = IPv4Network(pool["vpc_cidr"])
+    require(16 <= network.prefixlen <= 26 and any(network.subnet_of(item) for item in PRIVATE_LANS)
+            and pool["collector_port"] != 3389,
+            "Use a dedicated private Windows VPC and distinct RDP and collector ports.")
+    require(isinstance(pool["images"], dict) and re.fullmatch(r"[a-z]{2}-[a-z]+-\d+", pool["region"]),
+            "Invalid Windows images or region.")
+    if resolved and pool["workers"]:
+        require(re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", pool["deployment"])
+                and re.fullmatch(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]+", pool["role_arn"])
+                and re.fullmatch(r"subnet-[0-9a-f]{17}", pool["subnet"])
+                and re.fullmatch(r"sg-[0-9a-f]{17}", pool["security_group"]),
+                "Windows workers require a dedicated role, region, private subnet and guest security group.")
+    for name, image in pool["images"].items():
+        fields(image, "ami name_prefix instance_type disk_gib", name)
+        require(identifier(name) and ((image["ami"] == "" and not (resolved and pool["workers"]))
+                or re.fullmatch(r"ami-[0-9a-f]{17}", image["ami"]))
+                and re.fullmatch(r"Windows_Server-[0-9]{4}-English-Full-Base-", image["name_prefix"])
+                and re.fullmatch(r"[a-z0-9-]+\.[a-z0-9]+", image["instance_type"])
+                and number(image["disk_gib"], 30, 1024), "Invalid Windows Server image.")
+
+
+def catalog(config):
+    fields(config, "version default_profile limits web linux windows hardware profiles", "environments")
+    require(type(config["version"]) is int and config["version"] == 1, "Unknown configuration version.")
+    limits = config["limits"]
+    fields(limits, "upload_mib parallel_uploads upload_timeout queued_jobs pending_mib queue_timeout "
+           "events retained_reports retention", "limits")
+    # These maxima protect the front proxy and bounded, in-memory report store.
+    for field, maximum in dict(upload_mib=8, parallel_uploads=16, upload_timeout=300, queued_jobs=512,
+                               pending_mib=256, queue_timeout=7200, events=8192,
+                               retained_reports=256, retention=86400).items():
+        require(number(limits[field], 1, maximum), f"Invalid limit for {field}.")
+    require(limits["pending_mib"] >= limits["upload_mib"], "One upload must fit the queue.")
+    check_network(config["web"])
+    check_linux(config["linux"])
+    check_windows(config["windows"])
+    require(isinstance(config["profiles"], list) and isinstance(config["hardware"], dict)
+            and all(identifier(name) for name in config["hardware"]), "Invalid profiles or hardware mapping.")
+    for family, supported in (("linux", {"inspect", "shell", "run"}), ("windows", {"inspect"})):
+        pool = config[family]
+        modes = pool["modes"]
+        require(unique_list(modes) and "inspect" in modes and set(modes) <= supported
+                and number(pool["boot_timeout"], 15, 1800), f"Invalid launch modes or boot timeout for {family}.")
+    result = {}
+    for row in config["profiles"]:
+        fields(row, "id label pool image hardware network", "profile")
+        name, family = row["id"], row["pool"]
+        require(identifier(name) and name not in result and family in ("linux", "windows")
+                and isinstance(row["label"], str) and row["label"].isprintable() and 0 < len(row["label"]) <= 40,
+                "Invalid or duplicate profile.")
+        pool = config[family]
+        require(row["image"] in pool["images"] and row["network"] in ("web", "offline")
+                and row["hardware"] in config["hardware"], f"Unknown image, network or hardware for {name}.")
+        modes = pool["modes"]
+        values = config["hardware"][row["hardware"]]
+        fields(values, " ".join(SETTING_KEYS), row["hardware"])
+        for field, options in values.items():
+            require(unique_list(options) and options,
+                    f"Invalid choices for {name} {field}.")
+        for resolution in values["resolution"]:
+            require(isinstance(resolution, str) and re.fullmatch(r"[1-9]\d{2,3}x[1-9]\d{2,3}", resolution),
+                    "Invalid resolution.")
+            width, height = map(int, resolution.split("x"))
+            require(800 <= width <= 3840 and 600 <= height <= 2160, "Resolution out of bounds.")
+        require(all(number(value, 30, 3600) for value in values["duration"])
+                and all(number(value, 1, 64) for value in values["vcpus"])
+                and all(number(value, 1024, 262144) for value in values["memory_mib"]),
+                "Invalid session length, CPU or memory.")
+        if family == "linux":
+            require(max(values["vcpus"]) <= pool["worker_cpus"]
+                    and max(values["memory_mib"]) + pool["scratch_mib"] + 256 <= pool["worker_memory_mib"],
+                    "The Linux worker must fit the largest guest, scratch space and QEMU overhead.")
+        else:
+            require(len(values["vcpus"]) == len(values["memory_mib"]) == 1, "EC2 determines CPU and memory.")
+        result[name] = Profile(name, row["label"], family, row["image"], row["network"],
+                               tuple(config["web"]["tcp_ports"]), tuple(modes),
+                               pool["boot_timeout"], **{key: tuple(v) for key, v in values.items()})
+    require(config["default_profile"] in result and config[result[config["default_profile"]].pool]["workers"],
+            "The default profile must be enabled.")
+    for family in ("linux", "windows"):
+        require(not config[family]["workers"] or any(p.pool == family for p in result.values()),
+                f"No profiles for enabled {family} workers.")
+    require(len({p.network for p in result.values() if p.pool == "windows"}) <= 1,
+            "Profiles using one Windows subnet must share its network policy.")
+    return result
+
+
+def unique_fields(items):
+    require(len(items) == len(dict(items)), "Duplicate configuration key.")
+    return dict(items)
+
+
+def read_config(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)

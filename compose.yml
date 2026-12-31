@@ -1,0 +1,66 @@
+services:
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    environment:
+      HOSTNAME_C4: ${HOSTNAME_C4:?}
+    networks: [backend]
+    volumes: ["./environments.json:/app/environments.json:ro"]
+    labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 48
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  auth:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${ISSUER:?}
+      OAUTH2_PROXY_CLIENT_ID: ${CLIENT_ID:?}
+      OAUTH2_PROXY_CLIENT_SECRET: ${CLIENT_SECRET:?}
+      OAUTH2_PROXY_REDIRECT_URL: https://${HOSTNAME_C4:?}/oauth2/callback
+      OAUTH2_PROXY_COOKIE_NAME: __Host-c4-sandbox
+      OAUTH2_PROXY_COOKIE_SECRET: ${COOKIE_SECRET:?}
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_COOKIE_EXPIRE: 1h
+      OAUTH2_PROXY_SCOPE: "${OIDC_SCOPE:-openid profile email}"
+      OAUTH2_PROXY_ALLOWED_GROUPS: "${OIDC_ALLOWED_GROUPS:?}"
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
+      OAUTH2_PROXY_INSECURE_OIDC_SKIP_NONCE: "false"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_UPSTREAMS: static://202
+      OAUTH2_PROXY_REQUEST_LOGGING: "false"
+  proxy:
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
+    restart: unless-stopped
+    depends_on:
+      web: {condition: service_healthy, restart: true}
+      auth: {condition: service_started, restart: true}
+    networks: [default, backend]
+    ports: ["${BIND:?}:8443:8443"]
+    environment:
+      HOSTNAME_C4: ${HOSTNAME_C4:?}
+      TLS_REVISION: ${TLS_REVISION:?}
+      NGINX_ENVSUBST_FILTER: ^HOSTNAME_C4$
+    volumes:
+      - ./proxy:/tls:ro
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
+    tmpfs: ["/var/cache/nginx:rw,noexec,nosuid,nodev,size=32m"]
+networks:
+  backend: {internal: true}

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+  <defs>
+    <radialGradient id="sky" cx=".31" cy=".12" r="1.1">
+      <stop stop-color="#c2f0ff"/><stop offset=".47" stop-color="#66c1f8"/><stop offset="1" stop-color="#3061d2"/>
+    </radialGradient>
+    <linearGradient id="back" x2=".35" y2="1">
+      <stop stop-color="#b1f2ff"/><stop offset=".25" stop-color="#52d7ff"/>
+      <stop offset=".54" stop-color="#297fe6"/><stop offset="1" stop-color="#12217d"/>
+    </linearGradient>
+    <linearGradient id="fall" x1=".7" x2=".25" y2=".8">
+      <stop stop-color="#95faff"/><stop offset=".15" stop-color="#29d2ff"/>
+      <stop offset=".68" stop-color="#125bda"/><stop offset="1" stop-color="#061670"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".2" y1=".08" x2=".86" y2=".77">
+      <stop stop-color="#f1ffff"/><stop offset=".19" stop-color="#4dc9ff"/>
+      <stop offset=".49" stop-color="#287bfa"/><stop offset=".78" stop-color="#194bd7"/>
+      <stop offset="1" stop-color="#10196c"/>
+    </linearGradient>
+    <linearGradient id="ice" x1=".1" x2=".9" y2=".65">
+      <stop stop-color="#0c40df"/><stop offset=".36" stop-color="#41d5ff"/>
+      <stop offset=".62" stop-color="#139ef8"/><stop offset=".89" stop-color="#0a45c7"/><stop offset="1" stop-color="#0c237e"/>
+    </linearGradient>
+    <linearGradient id="ocean" x1=".13" y1=".85" x2=".89" y2=".3">
+      <stop stop-color="#0f2175"/><stop offset=".34" stop-color="#1854d9"/>
+      <stop offset=".64" stop-color="#179afa"/><stop offset=".89" stop-color="#68e1ff"/>
+      <stop offset="1" stop-color="#aeefff"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".25" x2="1" y2=".5">
+      <stop stop-color="#182395"/><stop offset=".28" stop-color="#0836d0"/>
+      <stop offset=".56" stop-color="#115bec"/><stop offset="1" stop-color="#25c4fa"/>
+    </linearGradient>
+    <linearGradient id="deep" x1=".35" x2=".76" y2=".9">
+      <stop stop-color="#1ccefa"/><stop offset=".5" stop-color="#126fe8"/>
+      <stop offset=".9" stop-color="#071968"/><stop offset="1" stop-color="#0a134a"/>
+    </linearGradient>
+    <path id="ribbon" d="M-20 380C412 191 656 764 1054 460C1260 304 1359 56 1620 44V940H-20Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v900H0z"/>
+  <path fill="url(#back)" d="M-20 640C268 41 809 777 1090 289C1194 108 1298-17 1394-20H1620V920H-20Z"/>
+  <use href="#ribbon" fill="url(#fall)" stroke="#b6eeff" stroke-width="2"/>
+  <use href="#ribbon" y="18" fill="url(#fold)"/>
+  <use href="#ribbon" y="36" fill="url(#fall)"/>
+  <path fill="url(#fold)" d="M-20 340C580 94 718 958 1302 370Q1500 164 1620 153V920H-20Z"/>
+  <path fill="url(#ice)" d="M-20 383C454 237 725 948 1253 489C1424 340 1477 328 1620 292V920H-20Z"/>
+  <path fill="url(#deep)" d="M-20 245C297 246 471 830 1052 649C1334 560 1394 402 1620 405V920H-20Z"/>
+  <path fill="url(#ocean)" d="M-20 838C426 122 998 1060 1620 394V920H-20Z"/>
+  <path fill="url(#edge)" d="M-20 862C416 150 996 1080 1620 450V920H-20Z"/>
+  <path fill="url(#deep)" d="M-20 880C406 164 933 1094 1620 488V920H-20Z"/>
+  <path fill="url(#ocean)" d="M-20 522C565 966 1076 606 1620 878V920H-20Z"/>
+  <path fill="url(#edge)" d="M-20 567C468 947 1097 649 1620 901V920H-20Z"/>
+</svg>

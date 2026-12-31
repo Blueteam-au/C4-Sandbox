@@ -1,0 +1,171 @@
+# C4 Sandbox
+
+C4 Sandbox opens a disposable desktop in the browser. Choose Debian 13 or Ubuntu 24.04 LTS, interact with the guest and review process activity, file operations and network attempts. Both shipped Linux profiles allow public HTTP, HTTPS and DNS. A file running inside the guest can send data to public sites.
+
+The stack includes the browser workspace, OIDC single sign-on, job broker, worker images and guest build tools. It runs independently of CAPE. One controller holds the queue and private reports. An experimental Windows Server 2025 EC2 pool is disabled by default. Use benign inputs while evaluating the service. It does not offer automated verdicts, URL submission or public sharing.
+
+![C4 Sandbox showing the Ubuntu desktop, event table and process tree for a harmless Bash example](docs/session.png)
+
+[New analysis](docs/launch.png) · [Advanced settings](docs/advanced.png) · [Process details](docs/process.png) · [More Info](docs/inspection.png)
+
+[Install](#standalone-installation) · [Set up OIDC](#oidc-single-sign-on) · [Configure environments](#configuring-the-runtime) · [Run tests](#development-and-verification)
+
+## Try the example
+
+1. Open your sandbox and sign in through your identity provider. In **New analysis**, choose a Linux environment and check its Internet policy. Open **Advanced** to set CPU, memory, resolution and session length. Choose **Run example**. The script writes a text file, copies it and tries a loopback connection.
+2. Click inside the desktop, type `touch keyboard.txt` and press Enter. Below the desktop, select **Files** and search for `keyboard.txt`. Expand the row to read the raw system call and its result.
+3. In **Processes**, select `touch`. Its details open below the tree. Choose **Filter events** to see every call from that PID, or select a counter to see one type. Clear the PID chip to return to all processes.
+4. Choose **Network** on the left of the event table and expand the connection to `127.0.0.1:9` to see the refusal. Choose **Debug** for the combined trace. The arrow above the source tabs expands the table.
+5. Select **End session** or exit the terminal. Choose **Download JSON** before the report expires. **History** opens previous reports. Signing out clears the sandbox cookie. The upstream SSO session may remain active.
+
+For your own authorised file, choose or drop it on **New analysis**. Manual inspection on Linux stages it at `/home/analyst/sample` and runs the guest's `file` utility to identify the format. The optional Windows environment stages it at `C:\Sandbox\sample.bin` with a desktop shortcut to the folder. The original filename is display metadata only. Only Linux profiles can offer executable or Bash launch modes.
+
+**Remember these settings** saves only the four machine choices in this browser for the selected profile. Restore defaults and apply to clear them. Changing the environment or choosing a new file resets the launch mode to manual inspection.
+
+## Workspace controls
+
+- **Desktop**. The controls between the guest and its metadata open the same viewer in another window, enter full screen, send text or choose a file for a new task. Only one viewer can control a guest at a time. Send text types up to 256 printable ASCII characters into the focused window and leaves Enter to you. Check focus first. Snapshot downloads the visible frame.
+- **Process tree**. The arrows fold branches. Search keeps matching processes and their ancestors visible. **Only important** includes the sample, network attempts, failed calls and file activity outside `/dev`. The colour bars and counters describe activity. They do not measure risk.
+- **More Info**. Switch PIDs, narrow the process timeline or filter by event type. **Group** combines repeated calls with the same operation, target and result. Expand a group for its timestamps and raw calls. **Deep** shows calls in chronological order.
+- **Timeline**. Drag the strip under the desktop to review earlier activity. Guest input pauses while the VM keeps running. **Latest** resumes control. After a session ends, move across the last frame to preview available snapshots and click to select a time. A missing preview leaves the event log available.
+- **Small screens**. Switch between **Events** and **Processes** beneath the desktop. Use **Report** in the top row for the file details and JSON download.
+
+Reloading reconnects to an active task. Closing the tab or signing out leaves the timer running. The browser keeps compressed desktop previews in memory while connected, sampled about every three seconds up to 100 frames or 16 MiB. Previews clear on reload, task change or sign-out. The server does not store them and JSON exports exclude them.
+
+## Standalone installation
+
+For the default Linux profiles, use a dedicated x86-64 Linux host with KVM, Python 3.11 or newer, Docker Engine, Buildx and Compose v2. Allow space for two guest builds and enough memory for both workers plus the controller and host. Image builds need access to the distribution and package registries. Run the following commands from a clean checkout.
+
+```sh
+git clone https://github.com/Blueteam-au/C4-Sandbox.git
+cd C4-Sandbox
+chmod 700 .
+cp environments.example.json environments.json
+chmod 644 environments.json
+umask 077
+cp .env.example .env
+mkdir -p proxy
+```
+
+### OIDC single sign-on
+
+Register a confidential OpenID Connect client with your identity provider. Enable the authorization code flow with PKCE (S256) and register exactly `https://<your-hostname>/oauth2/callback`. Supply a stable subject, a verified email address and a `groups` claim containing the operator group. Use a dedicated client for each deployment.
+
+1. In [`.env`](.env.example), set `HOSTNAME_C4` to your DNS name without the scheme or port. Set `ISSUER` to the provider's exact HTTPS issuer URL and supply the client ID and secret. Preserve any trailing slash in the published issuer.
+2. Set `OIDC_ALLOWED_GROUPS` to the operator group. The default scopes are `openid profile email`. If the provider needs a separate scope for group membership, include it in `OIDC_SCOPE`.
+3. Set `COOKIE_SECRET` once to a new key. Keep the value private and stable across restarts. Generate it locally with `python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'`.
+4. Put your TLS certificate chain in `proxy/certificate.pem` and its private key in `proxy/private.key`. Set `BIND` to the host's private address, or keep loopback for a gateway on the same machine. Forward TCP 443 to the TLS listener on port 8443. Use the registered name on HTTPS port 443 in the browser.
+
+NGINX authenticates the workspace, API and desktop WebSocket through OAuth2 Proxy. It replaces the identity header with the authenticated user and removes browser cookies and authorization headers from application requests. The application uses that identity to restrict jobs and reports to their owner. Keep the web service on its internal network. Exposing it directly would bypass the login boundary. Signing out of the sandbox clears its local cookie. Your upstream login can remain active.
+
+### Network and startup
+
+For web access, put the public IPv4 addresses of your gateway and protected services in `C4_DENY_IPS`, separated by spaces. In `environments.json`, replace the example blocked hostnames with your own, including the sandbox and identity provider. Add protected IPv4 ranges to `web.blocked_cidrs`. To omit guest Internet access, set the network of each enabled profile to `offline`. See [runtime settings](#configuring-the-runtime).
+
+Run the following for the default Linux installation. Keep the Compose files selected by the catalog together. The Linux overlay supplies the broker volume, and the web overlay supplies the network policy service.
+
+```sh
+set -eu
+test -c /dev/kvm
+test -s proxy/private.key
+test -s proxy/certificate.pem
+python3 src/environments.py > .runtime.env
+printf 'KVM_GID=%s\n' "$(stat -c %g /dev/kvm)" >> .runtime.env
+printf 'TLS_REVISION=%s\n' "$(sha256sum proxy/certificate.pem | cut -d' ' -f1)" >> .runtime.env
+docker compose --env-file .env --env-file .runtime.env config --quiet
+python3 src/build_guests.py
+docker compose --env-file .env --env-file .runtime.env up -d --build --remove-orphans --wait
+docker compose --env-file .env --env-file .runtime.env ps
+```
+
+Check that an unauthenticated request to `https://<your-hostname>/api/sessions` returns HTTP 401. Sign in with a permitted account, wait for a free worker and [run the example](#try-the-example). Save any reports you need before stopping the service. Use `docker compose --env-file .env --env-file .runtime.env down` to stop it. Rotate and protect local credentials, and keep raw Compose output out of support requests.
+
+### Experimental Windows pool
+
+Windows is disabled in the example. The optional launcher requires a separately provisioned AWS network, a private controller with an instance role, and permission to assume a dedicated launcher role. The repository includes the application and guest bootstrap. It does not provision AWS resources. Confirm Windows Server and Remote Desktop licensing for your use before enabling it.
+
+Use a dedicated VPC, guest subnet, network ACL, security group and approved Amazon-owned Windows Server Full Base AMI. Configure `windows.deployment`, `deployment_tag`, `role_arn`, `subnet`, `security_group` and the AMI IDs. The IAM policy must match the configured tag key. The launcher checks the selected image, capacity, private network and routing before launching a guest. Windows profiles share one network policy. Each request can incur EC2 and storage charges. An online subnet can also incur ongoing NAT and public IP charges.
+
+This path has been tested with synthetic EC2 responses and local component checks. A complete Windows EC2 session still needs live verification. Before retiring a controller, drain any Windows sessions and verify termination and volume removal using the deployment tag, `C4SandboxPool` and `C4SandboxLease`. Removing the Compose stack alone does not remove cloud resources.
+
+## Configuring the runtime
+
+Copy [the example catalog](environments.example.json) to `environments.json` and edit that local copy. Validate it with `python3 src/environments.py --check`. The startup command checks resolved cloud IDs, derives Compose settings and selects only the configured services. The web service and workers must agree on the same configuration revision before jobs can run. Drain jobs and export reports before regenerating `.runtime.env`, rebuilding the guests and restarting the stack.
+
+| Section | What to change |
+| --- | --- |
+| `profiles` and `default_profile` | The ordered menu of enabled environments. Each ID selects one pool, image, hardware group and network policy. The default must have workers. |
+| `hardware` | Approved vCPU counts, memory in MiB, desktop sizes and durations in seconds. The first entry in each list is the default. Each Windows hardware group has one CPU and memory choice matching the EC2 type. |
+| `linux` | Number of workers, per-worker CPU and memory limits, scratch space, boot deadline, modes, hostname, locale, time zone, virtual LAN, packages, modules and image definitions. |
+| `windows` | Number of concurrent desktops, region, dedicated VPC range, collector port, boot deadline, AMI selection, EC2 instance type and root disk size. |
+| `web` | Public TCP ports, DNS resolvers, extra blocked names and IPv4 ranges, and a Linux namespace connection rate limit. |
+| `limits` | Upload, queue, event and report limits. Timeout and retention values are in seconds. |
+
+To add an offline option, append this entry to `profiles`. It shares the same Linux build and worker queue as the web profile.
+
+```json
+{
+  "id": "debian-offline",
+  "label": "Debian 13 (offline)",
+  "pool": "linux",
+  "image": "debian-13",
+  "hardware": "standard",
+  "network": "offline"
+}
+```
+
+Set every Linux profile to `offline` to omit the egress service entirely. Each offline Linux VM has no virtual NIC even in a mixed pool. Set a pool's `workers` to zero to omit its services and hide its profiles. To use only Windows, also set `default_profile` to an enabled Windows ID.
+
+For another Debian-family release, add a digest-pinned base, expected OS ID and version, distribution kernel package and any matching module package prefixes to `linux.images`. Reference the image from a profile. The builder verifies the release and extracts the image's own kernel. Test that its packages, input drivers and display modes work before adding it to a shared deployment. A new OS family requires a compatible worker and collector.
+
+## Capacity and retention
+
+| Resource | Behaviour |
+| --- | --- |
+| Workers | Two Linux workers with 1 vCPU and 1,536 MiB per guest by default. Windows starts with no workers. |
+| Operator | One queued, starting or running session per identity. Other submissions from that identity return HTTP 409. |
+| Upload | Up to 8 MiB each. Four uploads may be in progress, with a 30-second read deadline. |
+| Queue | FIFO within each OS pool. Up to 32 waiting jobs and 64 MiB of pending file data across both pools. Excess requests receive HTTP 429. A waiting job expires after 10 minutes. |
+| Desktop | Boot deadlines are 90 seconds for Linux and 600 seconds for Windows. The selected 2, 5 or 10 minutes start at desktop readiness. |
+| Events | The first 2,048 matching events are retained, with a truncation flag. The tree displays up to 256 PIDs. |
+| Reports | Only the submitting operator can access their reports. Finished jobs expire after 30 minutes or eviction from the newest 64 across the service. Restarting the web service clears all jobs and reports. |
+
+If two workers are busy and another 98 operators submit small files, at most 32 more can wait at once. At least 66 need to retry if no slot frees up during the burst. The local API test simulates this burst with two worker connections and 98 tiny uploads. Larger or slower uploads can reduce admissions further. Some waiting jobs will expire if earlier sessions use the full five minutes.
+
+To increase Linux capacity, size the controller first, then change `linux.workers` in the catalog. The default limits are 3,072 MiB and two CPUs per worker. Allow for the web service, host and any Windows display relays. The configuration accepts up to 32 Linux workers and eight Windows desktops. These limits do not guarantee throughput. Extra edges route to the same controller. A hundred concurrent seats would require additional capacity and a shared scheduler.
+
+## What the report means
+
+The broker timestamps events on receipt relative to desktop readiness. The UI polls once per second. Expand events to inspect results. **File details** shows the selected environment, network, telemetry source and any capture gaps.
+
+- Linux uses `strace` in the guest and a serial stream to the worker. It follows the terminal and its descendants, recording selected process launches and creation calls, file opens for writing, filesystem changes and socket calls. Some attempts fail. File reads, out-of-tree activity and packet contents are outside this scope.
+- Windows uses Security log events for the analyst account. [4688](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4688) supplies process starts and parent IDs. Process exits remove PIDs from tracking. [4663](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4663) supplies audited workspace access. [5156](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-5156) and [5157](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-5157) distinguish allowed and blocked connections for tracked PIDs. An allowed connection does not prove a request succeeded. The Windows collector omits command lines.
+
+Reports include the filename, size, SHA-256, profile, image key, configuration revision, machine settings, connectivity, launch mode, timestamps and most recent whole-guest CPU and RAM readings. They flag truncation, unfinished Linux calls and detected gaps such as more than ten seconds without metrics. Both sensors run inside the guest. Guest activity can interrupt or distort a trace, and a quiet report cannot establish safety. Keep exported JSON private. Arguments may be sensitive. Avoid entering credentials in a guest.
+
+## Isolation and limitations
+
+- Separate Unix sockets dispatch Linux and Windows jobs. Linux workers drop all capabilities and add only the KVM device. A Linux guest has no persistent disk, host shares or cloud credentials. It runs the analyst session as an unprivileged user. Each job discards the VM and temporary staging area.
+- For web-enabled Linux profiles, a dedicated container installs a default-deny nftables policy in the workers' network namespace. A worker checks the namespace identity and configuration revision before starting a web guest. Web profiles use IPv4, defaulting to TCP 80 and 443 plus UDP and TCP 53 to the configured resolvers. The policy blocks non-public ranges, metadata, gateway addresses and configured exclusions. Blocked hostnames resolve during service startup. Reconfigure after changes to protected addresses or DNS. Rate limits apply across the Linux namespace.
+- Windows guests use a separate IPv4 VPC with its resolver disabled, a private subnet, controller-only inbound rules and no public IP, instance role or SSH key. The controller initiates the private TLS and RDP connections. One-time credentials travel over the pinned TLS stream. The display container has no external network and no AWS identity. RDP uses certificate pinning and network-level authentication. The subnet ACL denies private ranges and gateway addresses. The guest firewall also applies the configured exclusions.
+- Web access is a destination and port policy. There is no TLS inspection or guarantee that traffic on a web port is HTTP. Public sites may receive uploaded content. Use an offline profile for files that must remain isolated.
+- Treat the guest, serial data and desktop as untrusted. This pilot shares a host kernel and KVM across workers. Use controlled, benign inputs while evaluating it. Review containment, OS and hypervisor updates, host access, data handling and incident response before considering hostile files or wider access.
+
+## Development and verification
+
+Run the service and browser logic tests from the repository root. These use a synthetic catalog and mocked cloud calls. The fixture contains dummy image digests and is unsuitable for deployment. PowerShell 7 enables Windows bootstrap parsing and audit translation checks.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+C4_ENVIRONMENTS_FILE=environments.example.json python src/environments.py
+C4_ENVIRONMENTS_FILE=tests/fixtures/runtime.json PYTHONPATH=src python -m unittest discover -s tests
+node --test tests/*.test.mjs
+```
+
+For a live operator test on your own deployment, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Run `python tests/browser_smoke.py --origin https://sandbox.example.org` with your hostname. Sign in with an idle test account. This uses one worker at a time and checks both Linux desktops, saved choices, the timeline, process tree, reload, exports, mobile layout and sign-out. Add `--check-web` to request `example.com` over HTTP and HTTPS from both guests.
+
+## License
+
+The original code in this repository is available under the [MIT License](LICENSE). Debian, Ubuntu, Linux, QEMU, [noVNC](https://github.com/novnc/noVNC), FreeRDP, TigerVNC, Roboto, NGINX, OAuth2 Proxy and other dependencies retain their respective licenses. The build fetches these components separately and serves the Roboto web font with its SIL Open Font License under `/static/roboto/`. Windows Server is separately licensed and is not distributed by this repository.

@@ -1,0 +1,52 @@
+services:
+  web:
+    volumes: [windows-broker:/windows-broker]
+  windows:
+    build:
+      context: .
+      target: windows
+    restart: unless-stopped
+    stop_grace_period: 5m
+    labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
+    depends_on:
+      web: {condition: service_healthy, restart: true}
+    # The trusted launcher uses the host's IMDSv2 role and dials only
+    # private EC2 guest addresses. It exposes no TCP listener.
+    network_mode: host
+    environment:
+      C4_PRIVATE_IP: "${BIND:?}"
+      C4_DENY_IPS: "${C4_DENY_IPS:?}"
+      AWS_EC2_METADATA_V1_DISABLED: "true"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [windows-broker:/windows-broker:ro, relay:/relay, "./environments.json:/app/environments.json:ro"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"]
+    pids_limit: 64
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "test", "-S", "/relay/viewer.sock"]
+      interval: 5s
+      timeout: 3s
+      retries: 18
+  desktop:
+    build:
+      context: .
+      target: desktop
+    restart: unless-stopped
+    labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
+    deploy:
+      replicas: ${WINDOWS_WORKERS:?}
+    depends_on:
+      windows: {condition: service_healthy, restart: true}
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [relay:/relay, "./environments.json:/app/environments.json:ro"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777"]
+    pids_limit: 128
+    mem_limit: 768m
+volumes:
+  windows-broker:
+  relay:

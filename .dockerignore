@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!guest
+!guest/**
+!src
+!src/**
+**/__pycache__/

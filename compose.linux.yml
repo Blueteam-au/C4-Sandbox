@@ -1,0 +1,27 @@
+services:
+  web:
+    volumes: [broker:/broker]
+  worker:
+    build:
+      context: .
+      target: worker
+    restart: unless-stopped
+    deploy:
+      replicas: ${WORKERS:?}
+    depends_on:
+      web: {condition: service_healthy, restart: true}
+    network_mode: none
+    devices: ["/dev/kvm:/dev/kvm:rw"]
+    group_add: ["${KVM_GID:?}"]
+    volumes: [broker:/broker:ro, "./boot:/app/boot:ro", "./environments.json:/app/environments.json:ro"]
+    labels: {au.blueteam.sandbox.config: "${CONFIG_REVISION:?}"}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=${SCRATCH_MIB:?}m,mode=1777"]
+    pids_limit: 48
+    cpus: ${WORKER_CPUS:?}
+    mem_limit: ${WORKER_MEMORY_MIB:?}m
+    memswap_limit: ${WORKER_MEMORY_MIB:?}m
+volumes:
+  broker:
