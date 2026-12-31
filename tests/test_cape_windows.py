@@ -1,0 +1,567 @@
+from copy import deepcopy
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, patch
+
+import cape_windows
+from cape_windows import (
+    cleanup_work,
+    check_free_space,
+    make_seed,
+    prepare_job,
+    qemu_command,
+    seed_payload,
+    start_swtpm,
+    stop_swtpm,
+    verify_guest_images,
+)
+from environments import CONFIG, REVISION
+from windows_images import write_manifest
+
+
+SERVER_BYTES = b"server image bytes"
+CLIENT_BYTES = b"client image bytes!"
+
+
+def synthetic_config():
+    config = deepcopy(CONFIG)
+    windows = {
+        "license": {
+            "key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
+            "kms": "kms.example.test:1688",
+            "activate": True,
+        },
+        "images": {
+            "server": {
+                "path": "/app/windows/server.qcow2",
+                "sha256": sha256(SERVER_BYTES).hexdigest(),
+                "kind": "server",
+                "firmware": "bios",
+                "secure_boot": False,
+                "tpm": False,
+                "disk_gib": 64,
+            },
+            "client": {
+                "path": "/app/windows/client.qcow2",
+                "sha256": sha256(CLIENT_BYTES).hexdigest(),
+                "kind": "client",
+                "firmware": "uefi",
+                "secure_boot": True,
+                "tpm": True,
+                "disk_gib": 64,
+            },
+        },
+        "profiles": {
+            "windows-server-2025-cape": {
+                "label": "Windows Server 2025 CAPE",
+                "image": "server",
+                "vcpus": [2],
+                "memory_mib": [8192],
+                "resolution": ["1280x720"],
+                "duration": [120],
+                "boot_timeout": 600,
+                "network": "web",
+            },
+            "windows-11-cape": {
+                "label": "Windows 11 CAPE",
+                "image": "client",
+                "vcpus": [2, 4],
+                "memory_mib": [4096, 8192],
+                "resolution": ["1280x720"],
+                "duration": [120],
+                "boot_timeout": 600,
+                "network": "web",
+            },
+            "windows-11-offline": {
+                "label": "Windows 11 Offline",
+                "image": "client",
+                "vcpus": [2],
+                "memory_mib": [4096],
+                "resolution": ["1280x720"],
+                "duration": [120],
+                "boot_timeout": 600,
+                "network": "offline",
+            },
+        },
+    }
+    config["cape"] = {
+        "workers": 1,
+        "api_url": "",
+        "managed": {
+            "revision": "a" * 40,
+            "control_cidr": "192.168.119.0/30",
+            "result_port": 2042,
+            "poll_ms": 200,
+            "worker_cpus": 4,
+            "worker_memory_mib": 16384,
+            "scratch_mib": 1024,
+            "windows": windows,
+        },
+        "environments": [
+            {
+                "id": "windows-11",
+                "label": "Windows 11",
+                "machine": "win11",
+                "platform": "windows",
+                "profile": "windows-11-cape",
+                "live": True,
+                "analysis_seconds": 120,
+                "run": {"network": ["web", "offline"], "duration": [120]},
+            }
+        ],
+        "deadline_seconds": 900,
+        "poll_seconds": 5,
+        "report_mib": 16,
+    }
+    # Keep the synthetic guest network aligned with the fixture runtime.
+    config["linux"]["guest_cidr"] = "10.0.2.0/24"
+    return config
+
+
+def synthetic_profiles():
+    return {
+        "windows-server-2025-cape": SimpleNamespace(
+            id="windows-server-2025-cape", pool="windows-cape", image="server", network="web"
+        ),
+        "windows-11-cape": SimpleNamespace(
+            id="windows-11-cape", pool="windows-cape", image="client", network="web"
+        ),
+        "windows-11-offline": SimpleNamespace(
+            id="windows-11-offline", pool="windows-cape", image="client", network="offline"
+        ),
+    }
+
+
+def web_settings():
+    return {
+        "vcpus": 2,
+        "memory_mib": 4096,
+        "resolution": "1280x720",
+        "duration": 120,
+        "network": "web",
+        "enforce_timeout": True,
+        "package": "auto",
+        "procdump": False,
+    }
+
+
+def offline_settings():
+    return web_settings() | {"network": "offline"}
+
+
+def synthetic_entry(profile="windows-11-cape", network="web", **overrides):
+    entry = {
+        "id": "windows-11",
+        "label": "Windows 11",
+        "machine": "win11",
+        "platform": "windows",
+        "profile": profile,
+        "live": True,
+        "analysis_seconds": 120,
+        "run": {"network": ["web", "offline"], "duration": [120]},
+        "settings": web_settings() if network == "web" else offline_settings(),
+    }
+    entry.update(overrides)
+    return entry
+
+
+class CapeWindowsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "windows"
+        self.root.mkdir()
+        self.root.chmod(0o711)
+        for name, data in (("server.qcow2", SERVER_BYTES), ("client.qcow2", CLIENT_BYTES)):
+            path = self.root / name
+            path.write_bytes(data)
+            path.chmod(0o444)
+        self.config = synthetic_config()
+        write_manifest(self.config, self.root, REVISION)
+        self.profiles = synthetic_profiles()
+        self.image_client = self.config["cape"]["managed"]["windows"]["images"]["client"]
+        self.image_server = self.config["cape"]["managed"]["windows"]["images"]["server"]
+
+    def test_seed_payload_carries_network_and_public_license(self):
+        entry = synthetic_entry()
+        payload = seed_payload(entry, web_settings(), self.config)
+        self.assertEqual(
+            set(payload),
+            {"controller", "result_port", "machine", "address", "prefix", "web", "license"},
+        )
+        self.assertEqual(payload["controller"], "192.168.119.1")
+        self.assertEqual(payload["address"], "192.168.119.2")
+        self.assertEqual(payload["prefix"], 30)
+        self.assertEqual(payload["result_port"], 2042)
+        self.assertEqual(payload["machine"], "win11")
+        self.assertEqual(
+            payload["web"],
+            {
+                "address": "10.0.2.15",
+                "prefix": 24,
+                "gateway": "10.0.2.2",
+                "dns": list(self.config["web"]["dns"]),
+            },
+        )
+        self.assertEqual(payload["license"], self.config["cape"]["managed"]["windows"]["license"])
+        # The license is copied, not aliased to the shared settings object.
+        payload["license"]["activate"] = False
+        self.assertTrue(self.config["cape"]["managed"]["windows"]["license"]["activate"])
+        text = json.dumps(payload)
+        self.assertNotIn("/app/windows", text)
+        self.assertNotIn("server.qcow2", text)
+        self.assertNotIn("client.qcow2", text)
+
+        offline = seed_payload(entry, offline_settings(), self.config)
+        self.assertIsNone(offline["web"])
+        self.assertEqual(offline["address"], "192.168.119.2")
+
+    def test_qemu_command_builds_client_uefi_secure_tpm_and_web_flags(self):
+        job_dir = self.base / "job"
+        seed = job_dir / "seed.iso"
+        ovmf_vars = job_dir / "OVMF_VARS.fd"
+        swtpm_socket = job_dir / "swtpm.sock"
+        cmd = qemu_command(
+            job_dir,
+            self.profiles["windows-11-cape"],
+            web_settings(),
+            self.image_client,
+            seed,
+            ovmf_vars=ovmf_vars,
+            swtpm_socket=swtpm_socket,
+        )
+        self.assertEqual(cmd[0], "qemu-system-x86_64")
+        self.assertIn("q35,accel=kvm", cmd)
+        self.assertEqual(cmd[cmd.index("-machine") + 1], "q35,accel=kvm")
+        self.assertIn("on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny", cmd)
+        self.assertEqual(cmd[cmd.index("-smp") + 1], "2")
+        self.assertEqual(cmd[cmd.index("-m") + 1], "4096")
+        self.assertIn(f"unix:{job_dir}/display", cmd)
+        self.assertIn("VGA,xres=1280,yres=720", cmd)
+        joined = " ".join(cmd)
+        self.assertIn(f"if=pflash,format=raw,readonly=on,file={cape_windows.OVMF_CODE_SECBOOT}", cmd)
+        self.assertIn(f"if=pflash,format=raw,file={ovmf_vars}", cmd)
+        self.assertIn(f"socket,id=swtpm,path={swtpm_socket}", joined)
+        self.assertIn("emulator,id=tpm0,chardev=swtpm", cmd)
+        self.assertIn("tpm-crb,tpmdev=tpm0", cmd)
+        self.assertIn("tap,id=control,ifname=c4ctl,script=no,downscript=no", cmd)
+        self.assertIn("virtio-net-pci,netdev=control,mac=52:54:00:12:34:56", cmd)
+        self.assertIn(f"user,id=web,net={self.config['linux']['guest_cidr']},ipv6=off", cmd)
+        self.assertIn("virtio-net-pci,netdev=web,mac=52:54:00:12:34:57", cmd)
+        self.assertIn(f"filter-dump,id=pcap,netdev=web,file={job_dir}/dump.pcap", cmd)
+        self.assertIn(f"file={job_dir}/overlay.qcow2,if=virtio,format=qcow2", cmd)
+        self.assertIn(f"file={seed},media=cdrom,readonly=on", cmd)
+
+        # Pinned OVMF paths match the Debian ovmf package layout.
+        self.assertEqual(str(cape_windows.OVMF_CODE), "/usr/share/OVMF/OVMF_CODE_4M.fd")
+        self.assertEqual(
+            str(cape_windows.OVMF_CODE_SECBOOT), "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd"
+        )
+        self.assertEqual(str(cape_windows.OVMF_VARS), "/usr/share/OVMF/OVMF_VARS_4M.fd")
+        self.assertEqual(
+            str(cape_windows.OVMF_VARS_SECBOOT), "/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
+        )
+
+        offline = qemu_command(
+            job_dir,
+            self.profiles["windows-11-offline"],
+            offline_settings(),
+            self.image_client,
+            seed,
+            ovmf_vars=ovmf_vars,
+            swtpm_socket=swtpm_socket,
+        )
+        offline_joined = " ".join(offline)
+        self.assertNotIn("filter-dump", offline_joined)
+        self.assertNotIn("netdev=web", offline_joined)
+        self.assertNotIn("52:54:00:12:34:57", offline_joined)
+        self.assertIn("52:54:00:12:34:56", offline_joined)
+
+        server = qemu_command(
+            job_dir,
+            self.profiles["windows-server-2025-cape"],
+            web_settings(),
+            self.image_server,
+            seed,
+            ovmf_vars=None,
+            swtpm_socket=None,
+        )
+        server_joined = " ".join(server)
+        self.assertNotIn("pflash", server_joined)
+        self.assertNotIn("OVMF", server_joined)
+        self.assertNotIn("tpm", server_joined)
+
+        invalid = dict(self.image_client, firmware="bios")
+        with self.assertRaises(ValueError):
+            qemu_command(
+                job_dir,
+                self.profiles["windows-11-cape"],
+                web_settings(),
+                invalid,
+                seed,
+                ovmf_vars=ovmf_vars,
+                swtpm_socket=swtpm_socket,
+            )
+
+    def test_prepare_job_creates_overlay_seed_vm_json_and_returns_bridge_desktop(self):
+        work = self.base / "work"
+        work.mkdir()
+        template = self.base / "OVMF_VARS.ms.fd"
+        template.write_bytes(b"vars template")
+        entry = synthetic_entry()
+        sample = b"sample bytes"
+        free = SimpleNamespace(total=10**12, used=0, free=10**12)
+
+        with (
+            patch.object(cape_windows, "ROOT", self.root),
+            patch.object(cape_windows, "OVMF_VARS_SECBOOT", template),
+            patch("cape_windows.subprocess.run") as run,
+            patch("cape_windows.shutil.disk_usage", return_value=free),
+        ):
+            run.return_value = MagicMock(returncode=0)
+            desktop = prepare_job(
+                "sample.bin",
+                sample,
+                entry,
+                "c4live-example",
+                work=work,
+                config=self.config,
+                profiles=self.profiles,
+            )
+
+        job_dir = work / "windows-guest"
+        self.assertEqual((work / "input" / "sample.bin").read_bytes(), sample)
+        vm = json.loads((work / "vm.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(vm, list)
+        self.assertEqual(vm[0], "qemu-system-x86_64")
+        self.assertIn(f"unix:{job_dir}/display", vm)
+        self.assertIn(f"file={job_dir}/overlay.qcow2,if=virtio,format=qcow2", vm)
+        self.assertEqual((job_dir / "seed.iso"), work / "windows-guest" / "seed.iso")
+        vars_path = job_dir / "OVMF_VARS.fd"
+        self.assertEqual(vars_path.read_bytes(), b"vars template")
+        self.assertEqual(stat.S_IMODE(vars_path.stat().st_mode), 0o600)
+
+        calls = [call.args[0] for call in run.call_args_list]
+        qemu_img = next(argv for argv in calls if argv[0] == "qemu-img")
+        self.assertEqual(
+            qemu_img,
+            [
+                "qemu-img",
+                "create",
+                "-f",
+                "qcow2",
+                "-F",
+                "qcow2",
+                "-b",
+                str(self.root / "client.qcow2"),
+                str(job_dir / "overlay.qcow2"),
+            ],
+        )
+        genisoimage = next(argv for argv in calls if argv[0] == "genisoimage")
+        self.assertEqual(genisoimage[0:4], ["genisoimage", "-quiet", "-output", str(job_dir / "seed.iso")])
+        self.assertEqual(genisoimage[4:9], ["-volid", "C4SEED", "-joliet", "-rock", genisoimage[8]])
+        self.assertTrue(genisoimage[8].endswith("c4.json"))
+        self.assertFalse(Path(genisoimage[8]).exists())
+
+        self.assertEqual(
+            desktop,
+            {
+                "display": str(job_dir / "display"),
+                "ip": "192.168.119.2",
+                "capture_ip": "10.0.2.15",
+                "http_ports": [80],
+                "platform": "windows",
+            },
+        )
+
+    def test_prepare_job_rejects_insufficient_space_and_profile_mismatch(self):
+        work = self.base / "work"
+        work.mkdir()
+        entry = synthetic_entry()
+        disk_gib = self.image_client["disk_gib"]
+        threshold = (disk_gib + 8) * 1024**3
+        with (
+            patch.object(cape_windows, "ROOT", self.root),
+            patch("cape_windows.subprocess.run") as run,
+            patch(
+                "cape_windows.shutil.disk_usage",
+                return_value=SimpleNamespace(total=10**12, used=0, free=threshold - 1),
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "Insufficient space"):
+                prepare_job(
+                    "sample.bin",
+                    b"sample",
+                    entry,
+                    "c4live-example",
+                    work=work,
+                    config=self.config,
+                    profiles=self.profiles,
+                )
+            run.assert_not_called()
+        self.assertFalse((work / "windows-guest").exists())
+
+        with self.assertRaises(ValueError):
+            check_free_space(work, disk_gib)
+
+        with (
+            patch.object(cape_windows, "ROOT", self.root),
+            patch("cape_windows.subprocess.run") as run,
+            patch(
+                "cape_windows.shutil.disk_usage",
+                return_value=SimpleNamespace(total=10**12, used=0, free=threshold),
+            ),
+        ):
+            for change in (
+                {"platform": "linux"},
+                {"profile": "missing"},
+                {"profile": "windows-11-cape", "platform": "windows", "profile_pool": "linux"},
+            ):
+                candidate = synthetic_entry(**{k: v for k, v in change.items() if k != "profile_pool"})
+                profiles = self.profiles
+                if change.get("profile_pool") == "linux":
+                    profiles = dict(self.profiles)
+                    profiles["windows-11-cape"] = SimpleNamespace(
+                        id="windows-11-cape", pool="linux", image="client", network="web"
+                    )
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    prepare_job(
+                        "sample.bin",
+                        b"sample",
+                        candidate,
+                        "c4live-example",
+                        work=work,
+                        config=self.config,
+                        profiles=profiles,
+                    )
+            run.assert_not_called()
+
+    def test_prepare_job_cleans_stale_state_and_failure(self):
+        work = self.base / "work"
+        work.mkdir()
+        stale = work / "windows-guest"
+        stale.mkdir()
+        (stale / "stale.txt").write_text("old", encoding="utf-8")
+        template = self.base / "OVMF_VARS.ms.fd"
+        template.write_bytes(b"vars template")
+        free = SimpleNamespace(total=10**12, used=0, free=10**12)
+        entry = synthetic_entry()
+
+        def fail_genisoimage(argv, *args, **kwargs):
+            if argv[0] == "genisoimage":
+                raise subprocess.CalledProcessError(1, argv)
+            return MagicMock(returncode=0)
+
+        with (
+            patch.object(cape_windows, "ROOT", self.root),
+            patch.object(cape_windows, "OVMF_VARS_SECBOOT", template),
+            patch("cape_windows.subprocess.run", side_effect=fail_genisoimage),
+            patch("cape_windows.shutil.disk_usage", return_value=free),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                prepare_job(
+                    "sample.bin",
+                    b"sample",
+                    entry,
+                    "c4live-example",
+                    work=work,
+                    config=self.config,
+                    profiles=self.profiles,
+                )
+        self.assertFalse(stale.exists())
+
+    def test_swtpm_lifecycle_and_cleanup_remove_all_work_state(self):
+        job_dir = self.base / "job"
+        job_dir.mkdir()
+        process = MagicMock()
+        process.wait.return_value = 0
+        with patch("cape_windows.subprocess.Popen", return_value=process) as popen:
+            result = start_swtpm(job_dir)
+        self.assertIs(result, process)
+        argv = popen.call_args.args[0]
+        self.assertEqual(
+            argv,
+            [
+                "swtpm",
+                "socket",
+                "--tpm2",
+                "--tpmstate",
+                f"dir={job_dir}/tpm",
+                "--ctrl",
+                f"type=unixio,path={job_dir}/swtpm.sock",
+                "--flags",
+                "not-need-init,startup-clear",
+            ],
+        )
+        self.assertEqual(stat.S_IMODE((job_dir / "tpm").stat().st_mode), 0o700)
+
+        stop_swtpm(process)
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=3)
+        process.kill.assert_not_called()
+
+        stubborn = MagicMock()
+        stubborn.wait.side_effect = [subprocess.TimeoutExpired("swtpm", 3), 0]
+        stop_swtpm(stubborn)
+        stubborn.terminate.assert_called_once()
+        stubborn.kill.assert_called_once()
+        self.assertEqual(stubborn.wait.call_count, 2)
+
+        work = self.base / "work"
+        (work / "input").mkdir(parents=True)
+        (work / "input" / "sample.bin").write_bytes(b"data")
+        (work / "windows-guest").mkdir()
+        (work / "windows-guest" / "vm.json").write_text("[]", encoding="utf-8")
+        (work / "vm.json").write_text("[]", encoding="utf-8")
+        (work / "link").symlink_to(work / "vm.json")
+        cleanup_work(work)
+        self.assertTrue(work.is_dir())
+        self.assertEqual(list(work.iterdir()), [])
+
+    def test_make_seed_builds_iso_and_removes_temporary_json(self):
+        job_dir = self.base / "job"
+        job_dir.mkdir()
+        payload = {"machine": "win11"}
+        seen = {}
+
+        def capture(argv, *args, **kwargs):
+            seen["json"] = json.loads(Path(argv[8]).read_text(encoding="utf-8"))
+            return MagicMock(returncode=0)
+
+        with patch("cape_windows.subprocess.run", side_effect=capture) as run:
+            seed = make_seed(job_dir, payload)
+        self.assertEqual(seed, job_dir / "seed.iso")
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0:4], ["genisoimage", "-quiet", "-output", str(job_dir / "seed.iso")])
+        self.assertEqual(argv[4], "-volid")
+        self.assertEqual(argv[5], "C4SEED")
+        self.assertEqual(argv[6:8], ["-joliet", "-rock"])
+        self.assertEqual(seen["json"], payload)
+        self.assertFalse(Path(argv[8]).exists())
+
+    def test_verify_guest_images_rejects_stale_revision_missing_manifest_and_mismatched_sha(self):
+        verify_guest_images(self.config, self.root, REVISION)
+        with self.assertRaises(ValueError):
+            verify_guest_images(self.config, self.root, "stale-revision")
+        changed = deepcopy(self.config)
+        changed["cape"]["managed"]["windows"]["images"]["client"]["sha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            verify_guest_images(changed, self.root, REVISION)
+        (self.root / ".verified.json").unlink()
+        with self.assertRaises(ValueError):
+            verify_guest_images(self.config, self.root, REVISION)
+        root_missing = self.root / "missing"
+        with self.assertRaises(ValueError):
+            verify_guest_images(self.config, root_missing, REVISION)
+
+
+if __name__ == "__main__":
+    unittest.main()
