@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from catalog import SETTING_KEYS, Settings, catalog, check_windows, read_config, unique_fields
+from catalog import SETTING_KEYS, Settings, catalog, check_windows, read_config, unique_fields, uses_local_windows
 
 FILE = Path(__file__).resolve().with_name("environments.json")
 if not FILE.is_file():
@@ -151,6 +151,8 @@ def compose_env():
             files.append("compose.cape-api.yml")
         elif "managed" in cape:
             files.append("compose.cape-managed.yml")
+            if uses_local_windows(CONFIG):
+                files.append("compose.cape-windows.yml")
             extra = {"CAPE_" + key.upper(): cape["managed"][key]
                      for key in ("revision", "worker_cpus", "worker_memory_mib", "scratch_mib")}
     return dict(COMPOSE_FILE=":".join(files), C4_ENVIRONMENTS_FILE=f"'{path}'",
@@ -166,6 +168,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Validate the catalog and print Docker Compose settings.")
     parser.add_argument("--check", action="store_true",
                         help="Validate before cloud resource IDs are available. Do not emit Compose settings.")
-    if not parser.parse_args().check:
+    parser.add_argument("--verify-images", metavar="DIR",
+                        help="Verify the staged Windows images and write the manifest in DIR.")
+    args = parser.parse_args()
+    if args.verify_images is not None:
+        import windows_images
+
+        if uses_local_windows(CONFIG):
+            manifest = windows_images.write_manifest(CONFIG, Path(args.verify_images), REVISION)
+            print(f"Verified {len(manifest['images'])} Windows images")
+        else:
+            print("No Windows images configured")
+    elif not args.check:
         for name, value in compose_env().items():
             print(f"{name}={value}")

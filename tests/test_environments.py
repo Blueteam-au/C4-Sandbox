@@ -119,6 +119,20 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "default profile"):
             catalog(config)
 
+    def test_only_selected_pools_and_transports_are_started_with_local_windows(self):
+        config = windows_config()
+        with patch("environments.CONFIG", config):
+            env = compose_env()
+        self.assertIn("compose.cape-windows.yml", env["COMPOSE_FILE"].split(":"))
+        self.assertIn("compose.cape-managed.yml", env["COMPOSE_FILE"].split(":"))
+        without = deepcopy(config)
+        del without["cape"]["managed"]["windows"]
+        without["cape"]["environments"] = [row for row in without["cape"]["environments"]
+                                           if row["platform"] != "windows"]
+        with patch("environments.CONFIG", without):
+            env = compose_env()
+        self.assertNotIn("compose.cape-windows.yml", env["COMPOSE_FILE"].split(":"))
+
     def test_custom_catalog_applies_new_choices_and_web_settings(self):
         config = deepcopy(CONFIG)
         config["linux"].update(hostname="review", guest_cidr="172.23.4.0/24", modes=["inspect"])

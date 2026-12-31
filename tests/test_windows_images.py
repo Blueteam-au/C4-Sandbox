@@ -1,0 +1,128 @@
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import stat
+from tempfile import TemporaryDirectory
+import unittest
+
+from windows_images import MANIFEST, verify_images, write_manifest
+
+
+def windows_config(files):
+    images = {}
+    for name, (filename, data) in files.items():
+        images[name] = {
+            "path": "/app/windows/" + filename,
+            "sha256": sha256(data).hexdigest(),
+            "kind": "server",
+            "firmware": "uefi",
+            "secure_boot": False,
+            "tpm": False,
+            "disk_gib": 64,
+        }
+    return {"cape": {"managed": {"windows": {"images": images}}}}
+
+
+class WindowsImageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "windows"
+        self.root.mkdir()
+        self.files = {
+            "server-2025": ("server-2025.qcow2", b"server image bytes"),
+            "client-11": ("client-11.qcow2", b"client image bytes!"),
+        }
+        for filename, data in self.files.values():
+            (self.root / filename).write_bytes(data)
+            os.chmod(self.root / filename, 0o444)
+        os.chmod(self.root, 0o711)
+        self.config = windows_config(self.files)
+
+    def test_write_manifest_verifies_images_and_worker_checks_manifest(self):
+        manifest = write_manifest(self.config, self.root, "rev1")
+        path = self.root / MANIFEST
+        self.assertTrue(path.is_file())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o444)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["catalog_revision"], "rev1")
+        for name, (filename, data) in self.files.items():
+            expected = {"sha256": sha256(data).hexdigest(), "size": len(data)}
+            self.assertEqual(saved["images"][name], expected)
+            self.assertEqual(manifest["images"][name], expected)
+        verify_images(self.config, self.root, "rev1")
+
+    def test_verify_images_rejects_mismatched_or_unsafe_state(self):
+        def bad_sha(config, root):
+            config["cape"]["managed"]["windows"]["images"]["server-2025"]["sha256"] = "0" * 64
+
+        def remove_file(config, root):
+            (root / "client-11.qcow2").unlink()
+
+        def symlink_file(config, root):
+            target = root / "server-2025.qcow2"
+            target.unlink()
+            target.symlink_to(root / "client-11.qcow2")
+
+        def writable_file(config, root):
+            os.chmod(root / "server-2025.qcow2", 0o644)
+
+        cases = [
+            ("bad sha", bad_sha, "rev1"),
+            ("bad revision", lambda config, root: None, "rev2"),
+            ("missing file", remove_file, "rev1"),
+            ("symlink file", symlink_file, "rev1"),
+            ("writable file", writable_file, "rev1"),
+        ]
+        for name, change, revision in cases:
+            with self.subTest(name), TemporaryDirectory() as directory:
+                root = Path(directory) / "windows"
+                root.mkdir()
+                for filename, data in self.files.values():
+                    (root / filename).write_bytes(data)
+                    os.chmod(root / filename, 0o444)
+                os.chmod(root, 0o711)
+                write_manifest(self.config, root, "rev1")
+                config = json.loads(json.dumps(self.config))
+                change(config, root)
+                with self.assertRaises(ValueError):
+                    verify_images(config, root, revision)
+
+    def test_write_manifest_rejects_symlink_and_writable_or_duplicate_manifest(self):
+        os.chmod(self.root / "server-2025.qcow2", 0o644)
+        with self.assertRaises(ValueError):
+            write_manifest(self.config, self.root, "rev1")
+        os.chmod(self.root / "server-2025.qcow2", 0o444)
+
+        target = self.root / "server-2025.qcow2"
+        copy = self.root / "real.qcow2"
+        target.rename(copy)
+        target.symlink_to(copy)
+        with self.assertRaises(ValueError):
+            write_manifest(self.config, self.root, "rev1")
+
+    def test_manifest_rejects_duplicate_keys_and_extra_images(self):
+        write_manifest(self.config, self.root, "rev1")
+        path = self.root / MANIFEST
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        os.chmod(path, 0o644)
+        path.write_text('{"catalog_revision":"rev1","catalog_revision":"rev1","images":{}}', encoding="utf-8")
+        os.chmod(path, 0o444)
+        with self.assertRaises(ValueError):
+            verify_images(self.config, self.root, "rev1")
+        extra = json.loads(json.dumps(saved))
+        extra["images"]["extra"] = {"sha256": "0" * 64, "size": 1}
+        os.chmod(path, 0o644)
+        path.write_text(json.dumps(extra), encoding="utf-8")
+        os.chmod(path, 0o444)
+        with self.assertRaises(ValueError):
+            verify_images(self.config, self.root, "rev1")
+
+    def test_rejects_image_paths_outside_the_windows_directory(self):
+        for bad in ("/tmp/server-2025.qcow2", "/app/windows/../server-2025.qcow2",
+                    "/app/windows/sub/server-2025.qcow2", "/app/windows/Bad Name.qcow2"):
+            config = json.loads(json.dumps(self.config))
+            config["cape"]["managed"]["windows"]["images"]["server-2025"]["path"] = bad
+            with self.subTest(bad), self.assertRaises(ValueError):
+                write_manifest(config, self.root, "rev1")

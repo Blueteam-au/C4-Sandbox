@@ -85,7 +85,51 @@
       "poll_ms": 200,
       "worker_cpus": 2,
       "worker_memory_mib": 5120,
-      "scratch_mib": 1024
+      "scratch_mib": 1024,
+      "windows": {
+        "images": {
+          "server-2025": {
+            "path": "/app/windows/windows-server-2025-cape.qcow2",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "server",
+            "firmware": "uefi",
+            "secure_boot": false,
+            "tpm": false,
+            "disk_gib": 64
+          },
+          "client-11": {
+            "path": "/app/windows/windows-11-cape.qcow2",
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "client",
+            "firmware": "uefi",
+            "secure_boot": true,
+            "tpm": true,
+            "disk_gib": 80
+          }
+        },
+        "profiles": {
+          "windows-server-2025-cape": {
+            "label": "Windows Server 2025 (local CAPE)",
+            "image": "server-2025",
+            "vcpus": [2],
+            "memory_mib": [2048],
+            "resolution": ["1280x720"],
+            "duration": [120, 60, 300, 600],
+            "boot_timeout": 300,
+            "network": "web"
+          },
+          "windows-11-cape": {
+            "label": "Windows 11 (local CAPE)",
+            "image": "client-11",
+            "vcpus": [2],
+            "memory_mib": [2048],
+            "resolution": ["1280x720"],
+            "duration": [120, 60, 300, 600],
+            "boot_timeout": 420,
+            "network": "offline"
+          }
+        }
+      }
     },
     "environments": [
       {
@@ -120,6 +164,40 @@
           "enforce_timeout": [true, false],
           "procdump": [false],
           "network": ["web", "offline"]
+        }
+      },
+      {
+        "id": "cape-windows-server",
+        "label": "Windows Server 2025 (local CAPE)",
+        "profile": "windows-server-2025-cape",
+        "machine": "c4winsrv",
+        "platform": "windows",
+        "analysis_seconds": 120,
+        "live": true,
+        "run": {
+          "duration": [120, 60, 300, 600],
+          "package": ["auto", "generic", "exe", "dll"],
+          "arguments": ["", "--version"],
+          "enforce_timeout": [true, false],
+          "procdump": [false],
+          "network": ["web", "offline"]
+        }
+      },
+      {
+        "id": "cape-windows-11",
+        "label": "Windows 11 (local CAPE)",
+        "profile": "windows-11-cape",
+        "machine": "c4win11",
+        "platform": "windows",
+        "analysis_seconds": 120,
+        "live": true,
+        "run": {
+          "duration": [120, 60, 300, 600],
+          "package": ["auto", "exe"],
+          "arguments": [""],
+          "enforce_timeout": [true],
+          "procdump": [false],
+          "network": ["offline"]
         }
       }
     ],

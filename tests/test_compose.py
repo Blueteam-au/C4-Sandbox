@@ -9,8 +9,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ComposeLoader(yaml.SafeLoader):
+    pass
+
+
+ComposeLoader.add_constructor("!override", lambda loader, node: loader.construct_sequence(node))
+
+
 def compose(name):
-    return yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
+    return yaml.load((ROOT / name).read_text(encoding="utf-8"), Loader=ComposeLoader)
 
 
 class ComposeTests(unittest.TestCase):
@@ -79,3 +86,23 @@ class ComposeTests(unittest.TestCase):
             self.assertNotIn("ports", service)
             self.assertNotIn("privileged", service)
             self.assertNotIn("docker.sock", str(service))
+
+    def test_cape_windows_compose_adds_read_only_images_and_disk_work(self):
+        raw = (ROOT / "compose.cape-windows.yml").read_text(encoding="utf-8")
+        self.assertIn("tmpfs: !override []", raw)
+        stack = compose("compose.cape-windows.yml")
+        cape = stack["services"]["cape"]
+        self.assertIn("./windows:/app/windows:ro", cape["volumes"])
+        self.assertIn("cape-work:/work", cape["volumes"])
+        self.assertIn("${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro",
+                      cape["volumes"])
+        self.assertEqual(cape["tmpfs"], [])
+        self.assertEqual(cape["pids_limit"], 256)
+        self.assertEqual(stack["volumes"], {"cape-work": None})
+        for key in ("ports", "privileged", "network_mode"):
+            self.assertNotIn(key, cape)
+        base = compose("compose.cape-managed.yml")["services"]["cape"]
+        self.assertTrue(any(str(entry).startswith("/work:") for entry in base["tmpfs"]))
+        # !override replaces the whole base tmpfs list instead of appending, so /work tmpfs is gone.
+        self.assertEqual(cape["tmpfs"], [])
+        self.assertNotIn("/work:", str(cape["tmpfs"]))

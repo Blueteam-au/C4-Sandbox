@@ -1,0 +1,10 @@
+services:
+  cape:
+    volumes:
+      - ./windows:/app/windows:ro
+      - cape-work:/work
+      - "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"
+    tmpfs: !override []
+    pids_limit: 256
+volumes:
+  cape-work:
