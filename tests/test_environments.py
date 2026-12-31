@@ -14,7 +14,7 @@ from unittest.mock import patch
 from aiohttp import web, WSServerHandshakeError
 from aiohttp.test_utils import AioHTTPTestCase, TestClient, TestServer
 
-from catalog import catalog, check_windows, unique_fields
+from catalog import catalog, check_windows, unique_fields, uses_local_windows
 from environments import CONFIG, DEFAULT_PROFILE, REVISION, MAX_FILE, PROFILES, compose_env, decode_job, encode_job, resolve
 from jobs import Pool, Rejected
 from web import Service
@@ -24,6 +24,55 @@ import worker
 WINDOWS = "windows-server-2025"
 UBUNTU = "ubuntu-24.04"
 CUSTOM = dict(vcpus=2, memory_mib=2048, resolution="1600x900", duration=120)
+
+
+def windows_config():
+    config = deepcopy(CONFIG)
+    config["cape"] = {
+        "workers": 1, "api_url": "", "deadline_seconds": 900, "poll_seconds": 5,
+        "report_mib": 16,
+        "managed": {
+            "revision": "dadfb44166a7e0b5019dc5df0172a3a517996907",
+            "control_cidr": "192.168.119.0/30", "result_port": 2042, "poll_ms": 200,
+            "worker_cpus": 4, "worker_memory_mib": 12288, "scratch_mib": 1024,
+            "windows": {
+                "license": {"key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
+                            "kms": "kms.example.test:1688", "activate": False},
+                "images": {
+                    "server-2025": {"path": "/app/windows/server-2025.qcow2",
+                                    "sha256": "a" * 64, "kind": "server", "firmware": "uefi",
+                                    "secure_boot": False, "tpm": False, "disk_gib": 64},
+                    "client-11": {"path": "/app/windows/client-11.qcow2",
+                                  "sha256": "b" * 64, "kind": "client", "firmware": "uefi",
+                                  "secure_boot": True, "tpm": True, "disk_gib": 80},
+                },
+                "profiles": {
+                    "windows-server-2025": {"label": "Windows Server 2025", "image": "server-2025",
+                        "vcpus": [2, 4], "memory_mib": [4096, 8192], "resolution": ["1280x720"],
+                        "duration": [120, 60, 300, 600], "boot_timeout": 300, "network": "web"},
+                    "windows-11": {"label": "Windows 11", "image": "client-11",
+                        "vcpus": [2, 4], "memory_mib": [4096, 8192], "resolution": ["1280x720"],
+                        "duration": [120, 60, 300, 600], "boot_timeout": 420, "network": "offline"},
+                },
+            },
+        },
+        "environments": [
+            {"id": "cape-windows-server", "label": "Windows Server 2025", "machine": "c4winsrv",
+             "platform": "windows", "profile": "windows-server-2025", "live": True,
+             "analysis_seconds": 120,
+             "run": {"duration": [120, 60, 300, 600], "package": ["auto", "generic", "exe", "dll"],
+                     "arguments": ["", "--version"], "enforce_timeout": [True, False],
+                     "network": ["web", "offline"]}},
+            {"id": "cape-windows-11", "label": "Windows 11", "machine": "c4win11",
+             "platform": "windows", "profile": "windows-11", "live": True,
+             "analysis_seconds": 120,
+             "run": {"duration": [120, 60, 300, 600], "package": ["auto", "exe"],
+                     "arguments": [""], "enforce_timeout": [True], "network": ["offline"]}},
+        ],
+    }
+    config["profiles"] = [row for row in config["profiles"]
+                          if row["id"] not in config["cape"]["managed"]["windows"]["profiles"]]
+    return config
 
 
 class ProfileTests(unittest.TestCase):
@@ -257,3 +306,97 @@ class ProfileApiTests(AioHTTPTestCase):
             self.assertEqual((await self.client.get(a + "/report", headers=self.user("b"))).status, 404)
             await win.close()
             await linux.close()
+
+class ManagedWindowsCatalogTests(unittest.TestCase):
+    def test_managed_windows_catalog_profiles_and_environments(self):
+        config = windows_config()
+        profiles = catalog(config)
+        for name in ("windows-server-2025", "windows-11"):
+            self.assertIn(name, profiles)
+            self.assertEqual(profiles[name].pool, "windows-cape")
+        self.assertEqual(profiles["windows-11"].path, r"C:\Sandbox\sample.bin")
+        self.assertEqual(profiles["windows-11"].coverage,
+                         "Windows Security events for analyst processes, audited workspace writes and connection decisions.")
+        self.assertTrue(uses_local_windows(config))
+        self.assertFalse(uses_local_windows(CONFIG))
+
+    def test_managed_windows_rejects_invalid_images_licenses_and_profiles(self):
+        def set_image(field, value, image="server-2025"):
+            def change(config):
+                config["cape"]["managed"]["windows"]["images"][image][field] = value
+            return change
+
+        def set_license(field, value):
+            def change(config):
+                config["cape"]["managed"]["windows"]["license"][field] = value
+            return change
+
+        def set_profile(field, value, profile="windows-11"):
+            def change(config):
+                config["cape"]["managed"]["windows"]["profiles"][profile][field] = value
+            return change
+
+        def duplicate_profile(config):
+            config["cape"]["managed"]["windows"]["profiles"]["ubuntu-24.04"] = deepcopy(
+                config["cape"]["managed"]["windows"]["profiles"]["windows-11"])
+
+        for name, change in [
+            ("bad path", set_image("path", "/tmp/a.qcow2")),
+            ("uppercase sha", set_image("sha256", "A" * 64)),
+            ("short sha", set_image("sha256", "a" * 63)),
+            ("bad kind", set_image("kind", "workstation")),
+            ("secure boot on bios", lambda config: config["cape"]["managed"]["windows"]["images"]["server-2025"].update(
+                firmware="bios", secure_boot=True)),
+            ("client without tpm", set_image("tpm", False, "client-11")),
+            ("small disk", set_image("disk_gib", 16)),
+            ("bad license key", set_license("key", "AAAAA-BBBBB-CCCCC-DDDDD-EEEE\n")),
+            ("bad kms", set_license("kms", "http://kms:1688")),
+            ("bad activate type", set_license("activate", "yes")),
+            ("missing image reference", set_profile("image", "missing")),
+            ("duplicate profile id", duplicate_profile),
+        ]:
+            config = windows_config()
+            change(config)
+            with self.subTest(name), self.assertRaises(ValueError):
+                catalog(config)
+
+    def test_managed_windows_rejects_invalid_worker_and_environment_rules(self):
+        def set_cape(field, value):
+            def change(config):
+                config["cape"][field] = value
+            return change
+
+        def set_managed(field, value):
+            def change(config):
+                config["cape"]["managed"][field] = value
+            return change
+
+        def set_environment(index, field, value):
+            def change(config):
+                config["cape"]["environments"][index][field] = value
+            return change
+
+        def offline_profile_offers_web(config):
+            config["cape"]["environments"][1]["run"]["network"] = ["offline", "web"]
+
+        def deadline_too_tight(config):
+            config["cape"]["environments"][0]["analysis_seconds"] = 600
+            config["cape"]["environments"][0]["run"]["duration"] = [600, 300, 120]
+
+        def unknown_windows_field(config):
+            config["cape"]["managed"]["windows"]["extra"] = True
+
+        for name, change in [
+            ("multiple workers", set_cape("workers", 2)),
+            ("too few cpus", set_managed("worker_cpus", 2)),
+            ("too little memory", set_managed("worker_memory_mib", 10240)),
+            ("live false", set_environment(0, "live", False)),
+            ("linux platform on windows profile", set_environment(0, "platform", "linux")),
+            ("offline profile offers web", offline_profile_offers_web),
+            ("deadline without boot margin", deadline_too_tight),
+            ("unknown windows field", unknown_windows_field),
+        ]:
+            config = windows_config()
+            change(config)
+            with self.subTest(name), self.assertRaises(ValueError):
+                catalog(config)

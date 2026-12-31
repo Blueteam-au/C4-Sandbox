@@ -169,9 +169,91 @@ def check_run(row, maximum, *, managed=False):
         require(choices["duration"][0] == row["analysis_seconds"], "CAPE duration must start with the default.")
 
 
-def check_managed(worker, linux):
-    fields(worker, "revision control_cidr result_port poll_ms worker_cpus worker_memory_mib scratch_mib",
-           "cape.managed")
+def uses_local_windows(config):
+    cape = config.get("cape") if isinstance(config, dict) else None
+    managed = cape.get("managed") if isinstance(cape, dict) else None
+    windows = managed.get("windows") if isinstance(managed, dict) else None
+    environments = cape.get("environments") if isinstance(cape, dict) else None
+    return (windows is not None and isinstance(environments, list)
+            and any(isinstance(row, dict) and row.get("platform") == "windows" for row in environments))
+
+
+def check_local_windows(windows, worker, profiles, config):
+    if config is None:
+        ports = next((profile.web_ports for profile in profiles.values() if profile.web_ports), (80, 443))
+        config = {"web": {"tcp_ports": list(ports)}}
+    names = "images profiles" + (" license" if "license" in windows else "")
+    fields(windows, names, "cape.managed.windows")
+    require(isinstance(windows["images"], dict) and windows["images"]
+            and isinstance(windows["profiles"], dict) and windows["profiles"],
+            "Configure Windows images and profiles.")
+    if "license" in windows:
+        license = windows["license"]
+        require(isinstance(license, dict) and set(license) <= {"key", "kms", "activate"},
+                "Invalid Windows license configuration.")
+        if "key" in license:
+            require(isinstance(license["key"], str)
+                    and re.fullmatch(r"[A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4}", license["key"]),
+                    "Invalid Windows license key.")
+        if "kms" in license:
+            kms = license["kms"]
+            require(isinstance(kms, str) and re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", kms),
+                    "Invalid Windows KMS endpoint.")
+            if ":" in kms:
+                require(1 <= int(kms.rsplit(":", 1)[1]) <= 65535, "Invalid Windows KMS port.")
+        if "activate" in license:
+            require(type(license["activate"]) is bool, "Invalid Windows activation setting.")
+    paths = set()
+    for name, image in windows["images"].items():
+        fields(image, "path sha256 kind firmware secure_boot tpm disk_gib", f"Windows image {name}")
+        require(identifier(name) and isinstance(image["path"], str)
+                and re.fullmatch(r"/app/windows/[a-z0-9][a-z0-9._-]{0,63}\.qcow2", image["path"])
+                and image["path"] not in paths, "Invalid or duplicate Windows image path.")
+        paths.add(image["path"])
+        require(isinstance(image["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", image["sha256"])
+                and image["kind"] in ("server", "client") and image["firmware"] in ("bios", "uefi")
+                and type(image["secure_boot"]) is bool and type(image["tpm"]) is bool
+                and number(image["disk_gib"], 32, 256), "Invalid Windows image.")
+        require((not image["secure_boot"] and not image["tpm"]) or image["firmware"] == "uefi",
+                "Secure Boot and TPM require UEFI firmware.")
+        require(image["kind"] != "client"
+                or (image["firmware"] == "uefi" and image["secure_boot"] and image["tpm"]),
+                "Windows client images require UEFI, Secure Boot and TPM.")
+    new_profiles = {}
+    for name, row in windows["profiles"].items():
+        fields(row, "label image vcpus memory_mib resolution duration boot_timeout network",
+               f"Windows profile {name}")
+        require(identifier(name) and name not in profiles and name not in new_profiles,
+                "Invalid or duplicate Windows profile.")
+        require(row["image"] in windows["images"]
+                and isinstance(row["label"], str) and row["label"].isprintable() and 0 < len(row["label"]) <= 40
+                and row["network"] in ("offline", "web") and number(row["boot_timeout"], 60, 1800),
+                "Invalid Windows profile.")
+        for key in ("vcpus", "memory_mib", "resolution", "duration"):
+            require(isinstance(row[key], list) and row[key] and unique_list(row[key]),
+                    f"Invalid Windows profile {key} choices.")
+        require(all(number(value, 1, 64) for value in row["vcpus"])
+                and all(number(value, 1024, 262144) for value in row["memory_mib"])
+                and all(number(value, 30, 3600) for value in row["duration"]),
+                "Invalid Windows profile CPU, memory or duration.")
+        for resolution in row["resolution"]:
+            require(isinstance(resolution, str) and re.fullmatch(r"[1-9]\d{2,3}x[1-9]\d{2,3}", resolution),
+                    "Invalid resolution.")
+            width, height = map(int, resolution.split("x"))
+            require(800 <= width <= 3840 and 600 <= height <= 2160, "Resolution out of bounds.")
+        new_profiles[name] = Profile(
+            name, row["label"], "windows-cape", row["image"], row["network"],
+            tuple(config["web"]["tcp_ports"]), ("inspect",), row["boot_timeout"],
+            **{key: tuple(row[key]) for key in ("vcpus", "memory_mib", "resolution", "duration")})
+    require(max(max(p.vcpus) for p in new_profiles.values()) <= worker["worker_cpus"]
+            and max(max(p.memory_mib) for p in new_profiles.values()) + 2048 < worker["worker_memory_mib"],
+            "The managed CAPE worker must fit the largest Windows guest.")
+    profiles.update(new_profiles)
+
+
+def check_managed(worker, linux, profiles=None, config=None):
+    fields(worker, "revision control_cidr result_port poll_ms worker_cpus worker_memory_mib scratch_mib" +
+           (" windows" if "windows" in worker else ""), "cape.managed")
     require(isinstance(worker["revision"], str) and re.fullmatch(r"[a-f0-9]{40}", worker["revision"])
             and number(worker["result_port"], 1024, 65535) and number(worker["poll_ms"], 50, 2000)
             and number(worker["worker_cpus"], 1, 64) and number(worker["worker_memory_mib"], 3072, 262144)
@@ -179,15 +261,17 @@ def check_managed(worker, linux):
     link = IPv4Network(worker["control_cidr"])
     require(link.prefixlen == 30 and any(link.subnet_of(item) for item in PRIVATE_LANS)
             and not link.overlaps(IPv4Network(linux["guest_cidr"])), "Use a separate private /30 for CAPE control.")
+    if "windows" in worker:
+        check_local_windows(worker["windows"], worker, {} if profiles is None else profiles, config)
 
 
-def check_cape(cape, profiles, linux):
+def check_cape(cape, profiles, linux, config=None):
     require(isinstance(cape, dict), "Invalid CAPEv2 configuration.")
     managed = "managed" in cape
     fields(cape, "workers api_url environments deadline_seconds poll_seconds report_mib" +
            (" managed" if managed else ""), "cape")
     if managed:
-        check_managed(cape["managed"], linux)
+        check_managed(cape["managed"], linux, profiles, config)
         require(cape["api_url"] == "" and linux["workers"], "Managed CAPEv2 needs C4 Linux and no remote API.")
     require(number(cape["workers"], 0, 8) and number(cape["deadline_seconds"], 60, 7200)
             and number(cape["poll_seconds"], 2, 60) and number(cape["report_mib"], 1, 32),
@@ -201,8 +285,9 @@ def check_cape(cape, profiles, linux):
         fields(row, keys + "".join(" " + key for key in ("live", "run") if key in row), "CAPE environment")
         live = row.get("live", False)
         require(type(live) is bool and (not live or ((managed or cape["api_url"]) and row["machine"]
-                                                    and row["platform"] == "linux")),
-                "Live CAPEv2 requires a private endpoint and named Linux machine.")
+                                                    and (row["platform"] == "linux"
+                                                         or (managed and row["platform"] == "windows")))),
+                "Live CAPEv2 requires a private endpoint and named machine.")
         require(identifier(row["id"]) and row["id"] not in ids
                 and isinstance(row["label"], str) and row["label"].isprintable() and 0 < len(row["label"]) <= 40
                 and isinstance(row["machine"], str)
@@ -216,20 +301,32 @@ def check_cape(cape, profiles, linux):
             require(live and identifier(row["profile"]) and row["profile"] in profiles
                     and re.fullmatch(r"[a-z][a-z0-9_-]{2,39}", row["machine"])
                     and row["machine"] not in ("c4", "yes", "true", "off", "false", "none", "first"),
-                    "Choose a C4 Linux profile and a named live machine.")
+                    "Choose a live C4 profile and a named machine.")
             profile = profiles[row["profile"]]
-            maximum -= profile.boot_timeout
-            require(profile.pool == "linux" and row["analysis_seconds"] <= maximum
-                    and max(profile.vcpus) <= worker["worker_cpus"]
-                    and max(profile.memory_mib) + worker["scratch_mib"] + 1536 <= worker["worker_memory_mib"],
-                    "Allow space and time for the Linux VM, boot, CAPE and report generation.")
+            if row["platform"] == "windows":
+                require(profile.pool == "windows-cape" and cape["workers"] == 1,
+                        "Choose a live local Windows profile and one CAPE worker.")
+                require(row["analysis_seconds"] + profile.boot_timeout <= maximum
+                        and max(profile.vcpus) <= worker["worker_cpus"]
+                        and max(profile.memory_mib) + 2048 < worker["worker_memory_mib"],
+                        "Allow space and time for the Windows VM, boot, CAPE and report generation.")
+            else:
+                maximum -= profile.boot_timeout
+                require(profile.pool == "linux" and row["analysis_seconds"] <= maximum
+                        and max(profile.vcpus) <= worker["worker_cpus"]
+                        and max(profile.memory_mib) + worker["scratch_mib"] + 1536 <= worker["worker_memory_mib"],
+                        "Allow space and time for the Linux VM, boot, CAPE and report generation.")
         check_run(row, min(3600, maximum), managed=managed)
         if managed:
             choices = row.get("run", {})
-            require(profile.network == "web" or "web" not in choices.get("network", []),
-                    "An offline Linux profile cannot gain web access.")
-            require(set(choices.get("package", [])) <= {"auto", "generic", "bash", "python"},
-                    "Unsupported CAPEv2 Linux package.")
+            if row["platform"] == "windows":
+                require(profile.network == "web" or "web" not in choices.get("network", []),
+                        "An offline Windows profile cannot gain web access.")
+            else:
+                require(profile.network == "web" or "web" not in choices.get("network", []),
+                        "An offline Linux profile cannot gain web access.")
+                require(set(choices.get("package", [])) <= {"auto", "generic", "bash", "python"},
+                        "Unsupported CAPEv2 Linux package.")
         ids.add(row["id"])
     require(not managed or ids, "Choose at least one managed CAPEv2 environment.")
     if cape["api_url"] == "":
@@ -307,7 +404,7 @@ def catalog(config):
     require(len({p.network for p in result.values() if p.pool == "windows"}) <= 1,
             "Profiles using one Windows subnet must share its network policy.")
     if "cape" in config:
-        check_cape(config["cape"], result, config["linux"])
+        check_cape(config["cape"], result, config["linux"], config)
     return result
 
 
