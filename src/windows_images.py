@@ -24,6 +24,17 @@ def _image_path(image, root):
     return root / (match[1] + ".qcow2")
 
 
+def _require_safe_directory(root):
+    try:
+        info = os.lstat(root)
+    except OSError as error:
+        raise ValueError("The Windows image directory is missing.") from error
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("The Windows image directory must be a real directory, not a symlink.")
+    if info.st_mode & 0o022:
+        raise ValueError("The Windows image directory must not be group or world writable.")
+
+
 def _require_safe_file(path, label):
     try:
         info = os.lstat(path)
@@ -64,8 +75,7 @@ def _images(config):
 
 def write_manifest(config, root, revision):
     root = Path(root)
-    if not root.is_dir():
-        raise ValueError("The Windows image directory is missing.")
+    _require_safe_directory(root)
     entries = {}
     for name, image in _images(config).items():
         path = _image_path(image, root)
@@ -96,6 +106,7 @@ def write_manifest(config, root, revision):
 
 def verify_images(config, root, revision):
     root = Path(root)
+    _require_safe_directory(root)
     path = root / MANIFEST
     _require_safe_file(path, "Windows image manifest")
     try:

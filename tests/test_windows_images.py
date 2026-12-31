@@ -106,8 +106,10 @@ class WindowsImageTests(unittest.TestCase):
         write_manifest(self.config, self.root, "rev1")
         path = self.root / MANIFEST
         saved = json.loads(path.read_text(encoding="utf-8"))
+        duplicate = ('{"catalog_revision":"rev1","catalog_revision":"rev1","images":'
+                     + json.dumps(saved["images"]) + "}")
         os.chmod(path, 0o644)
-        path.write_text('{"catalog_revision":"rev1","catalog_revision":"rev1","images":{}}', encoding="utf-8")
+        path.write_text(duplicate, encoding="utf-8")
         os.chmod(path, 0o444)
         with self.assertRaises(ValueError):
             verify_images(self.config, self.root, "rev1")
@@ -118,6 +120,25 @@ class WindowsImageTests(unittest.TestCase):
         os.chmod(path, 0o444)
         with self.assertRaises(ValueError):
             verify_images(self.config, self.root, "rev1")
+
+    def test_rejects_writable_or_symlinked_windows_directory(self):
+        write_manifest(self.config, self.root, "rev1")
+        for mode in (0o775, 0o717, 0o733):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.root, mode)
+                try:
+                    with self.assertRaises(ValueError):
+                        write_manifest(self.config, self.root, "rev1")
+                    with self.assertRaises(ValueError):
+                        verify_images(self.config, self.root, "rev1")
+                finally:
+                    os.chmod(self.root, 0o711)
+        link = Path(self.temp.name) / "windows-link"
+        link.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            write_manifest(self.config, link, "rev1")
+        with self.assertRaises(ValueError):
+            verify_images(self.config, link, "rev1")
 
     def test_rejects_image_paths_outside_the_windows_directory(self):
         for bad in ("/tmp/server-2025.qcow2", "/app/windows/../server-2025.qcow2",
