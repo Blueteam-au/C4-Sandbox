@@ -163,6 +163,12 @@ function summary(job) {
   el("report").hidden = !job;
   if (job) el("report").href = "/api/sessions/" + job.id + "/report";
   else el("report").removeAttribute("href");
+  const pcap = job?.pcap ? "/api/sessions/" + job.id + "/pcap" : null;
+  for (const id of ["pcap", "pcap-save"]) {
+    el(id).hidden = !pcap;
+    if (pcap) el(id).href = pcap;
+    else el(id).removeAttribute("href");
+  }
   el("stop").hidden = !active(job);
   el("stop").title = "";
   el("stop").querySelector("span").textContent = job?.status === "queued" ? "Cancel" : "End session";

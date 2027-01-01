@@ -8,6 +8,7 @@ from ipaddress import IPv4Network
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import signal
 
@@ -21,6 +22,7 @@ from worker import command
 
 ROOT = Path("/opt/CAPEv2")
 WORK = Path("/work")
+CAPTURE_DIR = Path("/pcaps")
 
 
 def vm_command(entry, task_id=1):
@@ -113,6 +115,28 @@ interface = c4ctl
             shutil.copyfileobj(agent, output)
 
 
+def retain_capture(task, digest, *, work=None, directory=None):
+    """Copy a completed task pcap to the host-retained capture directory."""
+    work = Path(WORK if work is None else work)
+    directory = Path(CAPTURE_DIR if directory is None else directory)
+    source = work / "storage" / "analyses" / str(task) / "dump.pcap"
+    try:
+        if source.is_symlink() or not source.is_file() or source.stat().st_size == 0:
+            return None
+        directory.mkdir(parents=True, exist_ok=True)
+        name = f"{digest[:16]}-{task}-{secrets.token_hex(8)}.pcap"
+        target = directory / name
+        shutil.copyfile(source, target)
+        os.chmod(target, 0o600)
+        return name
+    except OSError:
+        target = locals().get("target")
+        if target is not None:
+            with suppress(OSError):
+                target.unlink(missing_ok=True)
+        return None
+
+
 @asynccontextmanager
 async def cape_process(stage, *arguments):
     # Never stream CAPE logs (which can contain sample content) to Docker or a client.
@@ -141,6 +165,9 @@ async def cape_process(stage, *arguments):
 async def analyse_managed(name, sample, entry, progress, live):
     platform = entry["platform"]
     swtpm = None
+    task = None
+    digest = sha256(sample).hexdigest()
+    capture = None
     try:
         prepare(name, sample, entry, live.verifier)
         async with cape_process("submission", "c4_submit.py"):
@@ -149,7 +176,6 @@ async def analyse_managed(name, sample, entry, progress, live):
         if not 0 < task <= 0xffffffff:
             raise ReportError("Invalid managed CAPEv2 task number.")
         await progress(task, "pending")
-        digest = sha256(sample).hexdigest()
         if platform == "windows":
             cape_windows.retarget_capture(WORK, task)
             windows = CAPE["managed"]["windows"]
@@ -175,6 +201,7 @@ async def analyse_managed(name, sample, entry, progress, live):
                         await scheduler.wait()
                     finally:
                         await live.stop()
+            capture = retain_capture(task, digest)
             await progress(task, "completed")
             async with cape_process("guest verification", "c4_submit.py", str(task)):
                 pass
@@ -185,11 +212,16 @@ async def analyse_managed(name, sample, entry, progress, live):
             limit = CAPE["report_mib"] << 20
             if not path.is_file() or path.stat().st_size > limit:
                 raise ReportError("Managed CAPEv2 report is missing or exceeds the configured size limit.")
-            return load_report(path.read_bytes(), max_bytes=limit, max_events=LIMITS["events"],
-                               task_id=task, sha256=digest)
+            result = load_report(path.read_bytes(), max_bytes=limit, max_events=LIMITS["events"],
+                                 task_id=task, sha256=digest)
+            if capture is not None:
+                result["capture"] = capture
+            return result
         finally:
             if swtpm is not None:
                 cape_windows.stop_swtpm(swtpm)
     finally:
+        if task is not None and capture is None:
+            retain_capture(task, digest)
         if platform == "windows":
             cape_windows.cleanup_work()

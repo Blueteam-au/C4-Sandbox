@@ -135,7 +135,7 @@ class ManagedTests(TestCase):
         service = yaml.safe_load((root / "compose.cape-managed.yml").read_text())["services"]["cape"]
         self.assertEqual(service["build"]["target"], "cape-managed")
         self.assertEqual(set(service["devices"]), {"/dev/kvm:/dev/kvm:rw", "/dev/net/tun:/dev/net/tun:rw"})
-        self.assertEqual(service["volumes"], ["./boot:/app/boot:ro"])
+        self.assertEqual(service["volumes"], ["./boot:/app/boot:ro", "./pcaps:/pcaps"])
         self.assertNotIn("ports", service)
         self.assertNotIn("privileged", service)
         self.assertNotEqual(service["network_mode"], "host")
@@ -445,6 +445,64 @@ class ManagedTests(TestCase):
                 seen[0],
             )
             self.assertNotIn(f"file={work / 'windows-guest' / 'dump.pcap'}", " ".join(seen[0]))
+
+    def test_windows_job_retains_pcap_outside_work_before_cleanup(self):
+        config = windows_managed_config()
+        with TemporaryDirectory() as temp:
+            base = Path(temp)
+            work, captures = base / "work", base / "pcaps"
+            work.mkdir(); captures.mkdir()
+            (work / "task").write_text("42")
+            (work / "sockets" / "task-42").mkdir(parents=True)
+            (work / "vm.json").write_text('["from-prepare-job"]')
+            pcap = work / "storage" / "analyses" / "42" / "dump.pcap"
+            pcap.parent.mkdir(parents=True)
+            pcap.write_bytes(b"pcap-bytes")
+            report = pcap.parent / "reports" / "report.json"
+            report.parent.mkdir(parents=True)
+            report.write_bytes(b'{"report": true}')
+            display = display_socket(work, "windows-guest/display")
+            events = []
+            scheduler = SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
+
+            @asynccontextmanager
+            async def fake_process(stage, *arguments):
+                events.append(("stage", stage))
+                yield scheduler if stage == "analysis" else None
+
+            class Session(FakeSession):
+                pass
+
+            live = SimpleNamespace(verifier="c4live-example", start=MagicMock(), stop=AsyncMock())
+            entry = deepcopy(WINDOWS_ENTRY) | {"profile": "windows-server-2025-cape",
+                                               "settings": dict(WINDOWS_SETTINGS)}
+
+            async def progress(*args):
+                pass
+
+            try:
+                with (
+                    patch("cape_managed.WORK", work),
+                    patch("cape_managed.CAPTURE_DIR", captures),
+                    patch.dict(CAPE, config["cape"]),
+                    patch("cape_managed.prepare"),
+                    patch("cape_managed.cape_process", fake_process),
+                    patch("cape_managed.aiohttp.ClientSession", Session),
+                    patch("cape_managed.load_report", return_value={"loaded": True}),
+                    patch("cape_managed.cape_windows.start_swtpm"),
+                    patch("cape_managed.cape_windows.stop_swtpm"),
+                    patch("cape_managed.cape_windows.cleanup_work",
+                          side_effect=lambda: events.append(("cleanup",))) as cleanup_work_mock,
+                ):
+                    result = asyncio.run(analyse_managed("sample.bin", b"payload", entry, progress, live))
+            finally:
+                display.close()
+
+            cleanup_work_mock.assert_called_once_with()
+            self.assertTrue(result["capture"].endswith(".pcap"))
+            self.assertEqual((captures / result["capture"]).read_bytes(), b"pcap-bytes")
+            self.assertIn(("stage", "analysis"), events)
+            self.assertEqual(events[-1], ("cleanup",))
 
     def test_windows_analyse_reads_report_before_cleanup(self):
         config = windows_managed_config()

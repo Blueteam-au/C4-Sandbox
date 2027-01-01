@@ -18,6 +18,7 @@ CHILD = re.compile(r" = ([1-9][0-9]{0,8})$")
 LOAD = re.compile(r"C4_LOAD ([0-9]{1,3}) ([0-9]{1,3})")
 WINDOWS_EVENTS = {4688: ("process", "Process start"), 4663: ("file", "File access"),
                   5156: ("network", "Allowed connection"), 5157: ("network", "Blocked connection")}
+CAPTURE = re.compile(r"[0-9a-f]{16}-[0-9]{1,10}-[0-9a-f]{16}\.pcap")
 
 
 def windows_event(line, ms):
@@ -217,6 +218,7 @@ class CapeJob(Job):
         if profile.live and mode == "cape-submit":
             self.cape.update(live="waiting", preview_artifacts=0)
         self.findings = None
+        self.capture = None
         if mode == "cape-import":
             # Never display the report file's hash or length as those of the analysed sample.
             self.digest = self.size = None
@@ -298,11 +300,16 @@ class CapeJob(Job):
                     or report.get("task_id") != self.cape["task_id"] or not self.cape["task_id"]))):
             self.finish("failed", now)
             return
+        capture = report.pop("capture", None)
+        if capture is not None and (not isinstance(capture, str) or not CAPTURE.fullmatch(capture)):
+            self.finish("failed", now)
+            return
         if self.mode == "cape-import":
             self.name, self.size, self.digest = report["name"], report["size"], report["sha256"]
         self.events = report.pop("events")
         self.truncated = report["truncated"]
         self.findings = report
+        self.capture = capture
         self.cape.update(phase="reported", task_id=report["task_id"], duration_ms=report["duration_ms"],
                          signatures=len(report["signatures"]), artifacts=len(report["artifacts"]),
                          has_errors=report.get("has_errors", False))
@@ -333,7 +340,8 @@ class CapeJob(Job):
                                    gap=self.cape.get("has_errors", False) or (self.gap and not self.findings),
                                    unfinished=0),
                     created=self.created, status=self.status, remaining=self.remaining(now),
-                    elapsed_ms=duration or 0, count=len(self.events), truncated=self.truncated, resources=None)
+                    elapsed_ms=duration or 0, count=len(self.events), truncated=self.truncated, resources=None,
+                    pcap=bool(self.capture))
 
 
 class Pool:

@@ -87,6 +87,11 @@ class ComposeTests(unittest.TestCase):
             self.assertNotIn("privileged", service)
             self.assertNotIn("docker.sock", str(service))
 
+    def test_managed_cape_mounts_retained_pcap_directory(self):
+        managed = compose("compose.cape-managed.yml")["services"]
+        self.assertIn("./pcaps:/pcaps", managed["cape"]["volumes"])
+        self.assertIn("./pcaps:/pcaps:ro", managed["web"]["volumes"])
+
     def test_cape_windows_compose_adds_read_only_images_and_disk_work(self):
         raw = (ROOT / "compose.cape-windows.yml").read_text(encoding="utf-8")
         self.assertRegex(raw, r"tmpfs:\s*!override\n")

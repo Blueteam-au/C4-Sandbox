@@ -14,9 +14,10 @@ from aiohttp import web, WSMsgType
 from catalog import unique_fields
 from environments import (CAPE, CAPE_MODES, CONFIG, DEFAULT_PROFILE, LIMITS, MAX_FILE,
                           PROFILES, REVISION, SETTING_KEYS, cape_choices, cape_environment, encode_job)
-from jobs import Pool, Rejected
+from jobs import CAPTURE, Pool, Rejected
 
 STATIC = Path(__file__).parent / "static"
+PCAPS = Path("/pcaps")
 MAX_UPLOADS = LIMITS["parallel_uploads"]
 
 
@@ -260,6 +261,16 @@ class Service:
             raise web.HTTPNotFound()
         if request.method == "DELETE":
             job.finish("cancelled" if job.status == "queued" else "stopped", monotonic())
+        if request.path.endswith("/pcap"):
+            capture = getattr(job, "capture", None)
+            if not isinstance(capture, str) or not CAPTURE.fullmatch(capture):
+                raise web.HTTPNotFound()
+            path = PCAPS / capture
+            if path.is_symlink() or not path.is_file():
+                raise web.HTTPNotFound()
+            return web.FileResponse(path, headers={
+                "Content-Disposition": f'attachment; filename="sandbox-{job.id}.pcap"',
+                "Content-Type": "application/vnd.tcpdump.pcap"})
         if request.path.endswith("/desktop"):
             if job.profile.pool == "cape" and not job.desktop:
                 raise web.HTTPConflict(text="No live CAPEv2 desktop is available for this task.")
@@ -297,7 +308,7 @@ class Service:
         app.router.add_get("/api/sessions", self.sessions, allow_head=False)
         app.router.add_post("/api/sessions", self.sessions)
         path = "/api/sessions/{job}"
-        for suffix in ("", "/desktop", "/report"):
+        for suffix in ("", "/desktop", "/report", "/pcap"):
             app.router.add_get(path + suffix, self.session, allow_head=False)
         app.router.add_delete(path, self.session)
         return app

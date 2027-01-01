@@ -161,9 +161,10 @@ deployment uses a 250 GiB root volume.
 A Windows-capable catalog must keep one CAPE worker at 4 vCPUs and 12,288 MiB
 memory in the example so the largest 8 GiB guest plus overhead fits.
 
-The worker removes the overlay, OVMF variables, swtpm state, seed, sample,
-database, logs, reports and pcap after each Windows job and clears stale
-`/work` at startup. A worker killed hard can leave state until the replacement
+The worker copies a completed web-run PCAP into the host-retained `pcaps`
+directory, removes the overlay, OVMF variables, swtpm state, seed, sample,
+database, logs, reports and job-local pcap after each Windows job, and clears
+stale `/work` at startup. A worker killed hard can leave state until the replacement
 worker starts. `docker compose down` leaves the host `cape-work` directory in
 place; clear stale contents under `/var/lib/c4-sandbox/cape-work` while stopped
 when tearing down. To

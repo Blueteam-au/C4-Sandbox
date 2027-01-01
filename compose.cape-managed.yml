@@ -1,5 +1,8 @@
 # Only the worker bootstrap may configure its own network namespace.
 services:
+  web:
+    volumes:
+      - ./pcaps:/pcaps:ro
   cape:
     build:
       target: cape-managed
@@ -13,7 +16,9 @@ services:
       C4_EXPECTED_REVISION: ${CONFIG_REVISION:?}
       C4_DENY_IPS: "${C4_DENY_IPS:-}"
       C4_GUEST_NAMESPACE: "1"
-    volumes: ["./boot:/app/boot:ro"]
+    volumes:
+      - ./boot:/app/boot:ro
+      - ./pcaps:/pcaps
     tmpfs:
       - "/work:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700,size=${CAPE_SCRATCH_MIB:?}m"
       - "/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777"

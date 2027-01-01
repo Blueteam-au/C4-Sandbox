@@ -6,6 +6,7 @@ from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -426,6 +427,39 @@ class ServiceTests(AioHTTPTestCase):
             self.assertEqual(denied.exception.status, 409)
             self.service.pool.expire(monotonic() + 86401)
             self.assertEqual((await self.client.get(path, headers=ALICE)).status, 404)
+
+    async def test_managed_pcap_download_is_owner_scoped(self):
+        endpoint = "/api/sessions"
+        with TemporaryDirectory() as temp, patch("web.PCAPS", Path(temp)), patch.dict(CAPE, api_url=ENDPOINT):
+            response = await self.client.post(endpoint + "?name=demo.bin&mode=cape-submit&profile=default",
+                                              data=FILE, headers=ALICE | {"X-C4-Environment": REVISION})
+            self.assertEqual(response.status, 201)
+            task = await response.json()
+            path = endpoint + "/" + task["id"]
+            job = self.service.pool.claim(monotonic(), "cape")
+            job.accept({"phase": "running", "task_id": 42}, monotonic())
+            capture = f"{sha256(FILE).hexdigest()[:16]}-42-0123456789abcdef.pcap"
+            (Path(temp) / capture).write_bytes(b"pcap-data")
+            captured = report()
+            captured["capture"] = capture
+            job.accept({"report": captured}, monotonic())
+            details = await (await self.client.get(path, headers=ALICE)).json()
+            self.assertTrue(details["pcap"])
+            self.assertNotIn("capture", details["findings"])
+            self.assertEqual((await self.client.get(path + "/pcap")).status, 401)
+            self.assertEqual((await self.client.get(path + "/pcap", headers=BOB)).status, 404)
+            download = await self.client.get(path + "/pcap", headers=ALICE)
+            self.assertEqual(download.status, 200)
+            self.assertEqual(await download.read(), b"pcap-data")
+            self.assertIn("sandbox-" + task["id"] + ".pcap", download.headers["Content-Disposition"])
+            self.assertEqual(download.headers["Content-Type"], "application/vnd.tcpdump.pcap")
+            (Path(temp) / capture).unlink()
+            self.assertEqual((await self.client.get(path + "/pcap", headers=ALICE)).status, 404)
+            imported = await self.client.post(endpoint + "?mode=cape-import&name=report.json",
+                                              data=EXAMPLE, headers=ALICE)
+            imported_path = endpoint + "/" + (await imported.json())["id"]
+            self.assertEqual((await (await self.client.get(imported_path, headers=ALICE)).json())["pcap"], False)
+            self.assertEqual((await self.client.get(imported_path + "/pcap", headers=ALICE)).status, 404)
 
     async def test_server_configuration_controls_submission(self):
         endpoint = "/api/sessions"

@@ -37,7 +37,7 @@ body, h1, h2, h3, p, pre, ul, ol, dl, dd, fieldset, legend { margin: 0; padding:
 body { overflow: hidden; }
 button, input, a, select { color: inherit; font: inherit; text-decoration: none; }
 button, a { cursor: pointer; border: none; background: none; padding: 0; user-select: none; }
-button, .actions a, #report, #logout { display: inline-flex; align-items: center; justify-content: center; gap: .45em; font-weight: 500; }
+button, .actions a, #report, #pcap, #logout { display: inline-flex; align-items: center; justify-content: center; gap: .45em; font-weight: 500; }
 button:disabled { opacity: .45; cursor: default; }
 button:not(:disabled):hover, a:hover { color: white; background-color: #107db3; }
 :focus-visible, #drop:focus-within { outline: 2px solid #8bfafa; outline-offset: -2px; }
@@ -485,7 +485,7 @@ dd { overflow-wrap: anywhere; }
   #vm-panel .actions button { padding-inline: 8px; }
   fieldset { gap: 8px 10px; }
   fieldset label { gap: 4px; }
-  .task-actions #report { display: none; }
+  .task-actions #report, .task-actions #pcap { display: none; }
   #tools button { min-width: 29px; }
   .task-actions #stop, .task-actions #restart { font-size: .83rem; gap: 3px; padding: 0 6px; }
   #activity { grid-template-columns: 31px 1fr; }
