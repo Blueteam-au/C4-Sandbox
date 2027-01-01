@@ -8,6 +8,6 @@ exec qemu-system-x86_64 -name server-build -enable-kvm -machine q35,accel=kvm -c
   -drive file=$HOME/build/server2025.iso,media=cdrom,readonly=on \
   -drive file=$HOME/iso/payload.iso,media=cdrom,readonly=on \
   -drive file=$HOME/iso/att-srv.iso,media=cdrom,readonly=on \
-  -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0
+  -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0 \
   -vga std -display none -vnc 127.0.0.1:1 \
-  -monitor unix:$HOME/qmon-server.sock,server,nowait \
+  -monitor unix:$HOME/qmon-server.sock,server,nowait

@@ -12,6 +12,6 @@ exec qemu-system-x86_64 -name win11-build -enable-kvm -machine q35,accel=kvm,smm
   -drive file=$HOME/build/win11.iso,media=cdrom,readonly=on \
   -drive file=$HOME/iso/payload.iso,media=cdrom,readonly=on \
   -drive file=$HOME/iso/att-win11.iso,media=cdrom,readonly=on \
-  -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0
+  -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0 \
   -vga std -display none -vnc 127.0.0.1:2 \
-  -monitor unix:$HOME/qmon-win11.sock,server,nowait \
+  -monitor unix:$HOME/qmon-win11.sock,server,nowait
