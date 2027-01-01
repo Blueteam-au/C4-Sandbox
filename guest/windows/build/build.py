@@ -264,6 +264,32 @@ def _genisoimage(run, iso, source, volid, processes):
     _execute(run, cmd, timeout=TOOL_TIMEOUT, processes=processes)
 
 
+def _serial_tail(serial_log, limit=300):
+    try:
+        text = Path(serial_log).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    text = text.replace("\x1b", "").replace("\x00", " ").replace("\r", " ")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return (" | ".join(lines[-3:]))[-limit:]
+
+
+def _progress_watcher(name, raw, serial_log, stop):
+    started = time.monotonic()
+    while not stop.wait(60):
+        try:
+            allocated = raw.stat().st_blocks * 512 // (1024 * 1024)
+        except OSError:
+            allocated = -1
+        elapsed = int(time.monotonic() - started)
+        print(
+            "windows build progress: "
+            f"image={name} phase=install elapsed={elapsed}s "
+            f"disk_allocated_mib={allocated} serial_tail={_serial_tail(serial_log)!r}",
+            flush=True,
+        )
+
+
 def _press_boot_key(monitor, timeout=45.0):
     """Send the Windows CD boot prompt key through the QEMU monitor socket."""
 
@@ -440,6 +466,7 @@ def build_image(
     processes = []
     temp_output = output / f".{name}.qcow2.tmp"
     try:
+        print(f"windows build progress: image={name} phase=prepare", flush=True)
         # Stage the unattended answer file and the offline C4PREP payload.
         unattend_src = BUILD_DIR / variant["unattend"]
         if not unattend_src.is_file():
@@ -512,11 +539,31 @@ def build_image(
                 tpm_sock=tpm_sock, trigger=trigger, drives=drives,
                 serial_log=serial_log, monitor=monitor,
             )
+            print(
+                f"windows build progress: image={name} phase=install starting QEMU",
+                flush=True,
+            )
+            stop_progress = threading.Event()
+            progress_thread = None
             if run is subprocess.run:
                 threading.Thread(
                     target=_press_boot_key, args=(monitor,), daemon=True
                 ).start()
-            _execute(run, cmd, timeout=INSTALL_TIMEOUT, processes=processes)
+                progress_thread = threading.Thread(
+                    target=_progress_watcher,
+                    args=(name, raw, serial_log, stop_progress),
+                    daemon=True,
+                )
+                progress_thread.start()
+            try:
+                _execute(run, cmd, timeout=INSTALL_TIMEOUT, processes=processes)
+            finally:
+                stop_progress.set()
+            print(
+                "windows build progress: "
+                f"image={name} phase=install QEMU exited",
+                flush=True,
+            )
         finally:
             if tpm_started:
                 _stop_pidfile(pidfile)
@@ -526,8 +573,10 @@ def build_image(
                     except FileNotFoundError:
                         pass
 
+        print(f"windows build progress: image={name} phase=verify", flush=True)
         _verify_completion(serial_log)
         _verify_installed_disk(raw)
+        print(f"windows build progress: image={name} phase=convert", flush=True)
         _execute(
             run,
             ["qemu-img", "convert", "-O", "qcow2", "-c", str(raw), str(temp_output)],
@@ -536,6 +585,7 @@ def build_image(
         )
         if not temp_output.is_file() or temp_output.stat().st_size <= 0:
             raise BuildError(f"compressed image was not produced: {temp_output}")
+        print(f"windows build progress: image={name} phase=check", flush=True)
         _execute(
             run,
             ["qemu-img", "check", str(temp_output)],
@@ -544,13 +594,20 @@ def build_image(
         )
         final_path = output / f"{name}.qcow2"
         os.replace(temp_output, final_path)
+        print(f"windows build progress: image={name} phase=done", flush=True)
         return {
             "name": name,
             "path": str(final_path),
             "sha256": _sha256_file(final_path),
             "size": final_path.stat().st_size,
         }
-    except Exception:
+    except Exception as error:
+        print(
+            f"windows build diagnostics: image={name} error={error} "
+            f"serial_tail={_serial_tail(serial_log if 'serial_log' in locals() else staged / 'serial.log', 1200)!r}",
+            file=sys.stderr,
+            flush=True,
+        )
         try:
             temp_output.unlink()
         except FileNotFoundError:

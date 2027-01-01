@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -243,6 +244,20 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertIn(Path(monitor).name, {"monitor.sock"})
         # A boot-key helper exists and bounds its wait; real run path starts it.
         self.assertTrue(callable(self.runner._press_boot_key))
+
+    def test_build_progress_and_diagnostics_help_identify_failed_stages(self):
+        fake = FakeRun(serial_marker="C4PREP_FAILED dism driver test")
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+            with self.assertRaises(self.runner.BuildError):
+                self.runner.build_image(
+                    "server-2025", self.media, self.output, work=self.work, run=fake
+                )
+        self.assertIn("phase=prepare", stdout.getvalue())
+        self.assertIn("phase=install starting QEMU", stdout.getvalue())
+        self.assertIn("windows build diagnostics", stderr.getvalue())
+        self.assertIn("C4PREP_FAILED", stderr.getvalue())
 
     def test_build_image_client_uses_secure_boot_tpm_and_cleans_failure(self):
         fake = FakeRun()
