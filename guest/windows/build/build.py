@@ -308,10 +308,15 @@ def _press_boot_key(monitor, raw, timeout=120.0):
                 time.sleep(0.2)
         else:
             return
-        time.sleep(5.0)
+        print("windows build boot-keys: monitor connected", flush=True)
+        time.sleep(2.0)
+        sock.sendall(b"system_reset\n")
+        time.sleep(1.0)
+        reason = "timeout"
         while time.monotonic() < deadline:
             try:
                 if raw.stat().st_blocks * 512 > 64 * 1024 * 1024:
+                    reason = "disk-write-started"
                     break
             except OSError:
                 pass
@@ -320,10 +325,12 @@ def _press_boot_key(monitor, raw, timeout=120.0):
                 time.sleep(0.15)
                 sock.sendall(b"sendkey ret\n")
             except OSError:
+                reason = "socket-closed"
                 break
             time.sleep(0.15)
-    except OSError:
-        pass
+        print(f"windows build boot-keys: stopped ({reason})", flush=True)
+    except OSError as error:
+        print(f"windows build boot-keys: error {error}", flush=True)
     finally:
         if sock is not None:
             sock.close()
