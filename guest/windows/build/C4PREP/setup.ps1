@@ -82,8 +82,8 @@ while ((Get-Date) -lt $end) {
             Where-Object { $_.FullName -like "*\$folder\amd64\*" } | Select-Object -First 1
         if (-not $inf) { throw ("missing virtio driver " + $name) }
         Log ("install " + $name + " " + $inf.FullName)
-        & dism.exe /online /add-driver /driver:$($inf.FullName) /install *>> $log
-        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) { throw ("dism driver " + $name + " failed with exit code " + $LASTEXITCODE) }
+        & pnputil.exe /add-driver $inf.FullName /install *>> $log
+        if ($LASTEXITCODE -ne 0) { throw ("pnputil driver " + $name + " failed with exit code " + $LASTEXITCODE) }
     }
     $services = @{ viostor = 'boot'; vioscsi = 'boot'; netkvm = 'demand' }
     foreach ($name in $services.Keys) {

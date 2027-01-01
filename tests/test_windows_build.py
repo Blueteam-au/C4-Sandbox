@@ -372,7 +372,7 @@ class WindowsBuildTests(unittest.TestCase):
             "cape file missing:",
             "throw 'no virtio media'",
             "missing virtio driver ",
-            "dism driver ",
+            "pnputil driver ",
             "sc config ",
             "pnputil scan-devices failed",
             "autologon verification failed",
