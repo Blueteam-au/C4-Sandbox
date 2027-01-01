@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import cape_snapshots
 import cape_windows
 from cape_qmp import incoming_uri
-from cape_snapshots import commit_snapshot, snapshot_key, snapshot_path, verify_snapshot
+from cape_snapshots import SnapshotError, commit_snapshot, snapshot_key, snapshot_path, verify_snapshot
 from cape_windows import (
     build_snapshot,
     cleanup_work,
@@ -903,6 +903,13 @@ class CapeWindowsTests(unittest.TestCase):
         self.assertIn("-qmp", command)
         self.assertTrue(command[command.index("-qmp") + 1].endswith("/qmp.sock,server=on,wait=off"))
         self.assertNotIn("-incoming", command)
+        ready = next(event[1] for event in events if event[0] == "ready")
+        self.assertEqual(ready[0], "192.168.119.2")
+        self.assertEqual(ready[1], cape_windows.AGENT_PORT)
+        display = ready[2]
+        self.assertEqual(display.name, "display")
+        self.assertEqual(display.parent.name, "build")
+        self.assertEqual(command[command.index("-vnc") + 1], f"unix:{display}")
         self.assertEqual(process.terminate.call_count, 0)
         self.assertTrue(any(kind == "save" for kind, *_ in events))
         self.assertIn(("quit",), events)
@@ -1021,6 +1028,7 @@ class CapeWindowsTests(unittest.TestCase):
 
         with (
             patch.object(cape_windows, "ROOT", self.root),
+            patch("cape_windows.snapshot_inputs", return_value=inputs),
             patch("cape_windows.subprocess.run") as run,
             patch("cape_windows.shutil.disk_usage", return_value=free),
         ):
@@ -1109,6 +1117,208 @@ class CapeWindowsTests(unittest.TestCase):
         self.assertFalse(missing_snapshots.exists())
         self.assertEqual(desktop["display"], str(job_dir / "display"))
 
+
+    def test_prepare_job_rejects_snapshot_for_a_different_request(self):
+        snapshots_root = self.base / "vms"
+        snapshots_root.mkdir()
+        snapshots_root.chmod(0o700)
+        other_inputs = {"fixture": "other-request"}
+        key = snapshot_key(other_inputs)
+        staging = self.base / "snapshot-stage"
+        staging.mkdir()
+        (staging / "disk.qcow2").write_bytes(b"snapshot disk")
+        (staging / "state.bin").write_bytes(b"snapshot state")
+        (staging / "ovmf_vars.fd").write_bytes(b"snapshot vars")
+        (staging / "tpm").mkdir()
+        (staging / "tpm" / "tpm2-00.permall").write_bytes(b"snapshot tpm")
+        commit_snapshot(staging, snapshots_root, key, other_inputs)
+        work = self.base / "work"
+        work.mkdir()
+        free = SimpleNamespace(total=10**12, used=0, free=10**12)
+
+        with (
+            patch.object(cape_windows, "ROOT", self.root),
+            patch("cape_windows.snapshot_inputs", return_value={"fixture": "current"}),
+            patch("cape_windows.subprocess.run") as run,
+            patch("cape_windows.shutil.disk_usage", return_value=free),
+        ):
+            with self.assertRaisesRegex(SnapshotError, "does not match"):
+                prepare_job(
+                    "sample.bin", b"sample bytes", synthetic_entry(), "c4live-example",
+                    work=work, config=self.config, profiles=self.profiles,
+                    snapshot=key, snapshots_root=snapshots_root,
+                )
+        run.assert_not_called()
+        self.assertTrue((snapshot_path(key, snapshots_root) / "state.bin").is_file())
+        self.assertFalse((work / "windows-guest").exists())
+
+    def test_build_snapshot_fails_when_builder_qemu_exits_abnormally(self):
+        snapshots_root = self.base / "vms"
+        snapshots_root.mkdir()
+        snapshots_root.chmod(0o700)
+        work = self.base / "work"
+        work.mkdir()
+        template = self.base / "OVMF_VARS.ms.fd"
+        template.write_bytes(b"vars template")
+        inputs = {"fixture": "abnormal"}
+        key = snapshot_key(inputs)
+        swtpm = MagicMock()
+
+        class FakeProcess:
+            returncode = None
+
+            async def wait(self):
+                self.returncode = 2
+                return 2
+
+        class FakeQMP:
+            def __init__(self, path):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def save_state(self, path):
+                Path(path).write_bytes(b"state stream")
+
+            async def quit(self):
+                pass
+
+        def fake_start(job_dir):
+            tpm = Path(job_dir) / "tpm"
+            tpm.mkdir(mode=0o700)
+            (tpm / "state").write_bytes(b"tpm")
+            return swtpm
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[0] == "qemu-img":
+                Path(argv[-1]).write_bytes(b"overlay disk")
+            elif argv[0] == "genisoimage":
+                Path(argv[3]).write_bytes(b"seed iso")
+            return MagicMock(returncode=0)
+
+        async def fake_spawn(*argv, **kwargs):
+            return FakeProcess()
+
+        async def fake_ready(*args, **kwargs):
+            pass
+
+        with (
+            patch.object(cape_windows, "OVMF_VARS_SECBOOT", template),
+            patch.object(cape_windows, "start_swtpm", side_effect=fake_start),
+            patch.object(cape_windows, "stop_swtpm") as stop_swtpm,
+            patch("cape_windows.subprocess.run", side_effect=fake_run),
+            patch("cape_windows.asyncio.create_subprocess_exec", side_effect=fake_spawn),
+            patch("cape_windows.wait_guest_ready", side_effect=fake_ready),
+            patch("cape_windows.QMP", FakeQMP),
+            patch("cape_windows.snapshot_inputs", return_value=inputs),
+            patch("cape_windows.check_snapshot_space", return_value=True),
+        ):
+            with self.assertRaisesRegex(SnapshotError, "exited abnormally"):
+                asyncio.run(build_snapshot(
+                    synthetic_entry(), web_settings(), config=self.config, profiles=self.profiles,
+                    revision=REVISION, root=self.root, work=work, snapshots_root=snapshots_root,
+                    timeout=30,
+                ))
+        stop_swtpm.assert_called_once_with(swtpm)
+        self.assertEqual(list(snapshots_root.iterdir()), [])
+
+    def test_build_snapshot_fails_and_kills_qemu_when_quit_times_out(self):
+        snapshots_root = self.base / "vms"
+        snapshots_root.mkdir()
+        snapshots_root.chmod(0o700)
+        work = self.base / "work"
+        work.mkdir()
+        template = self.base / "OVMF_VARS.ms.fd"
+        template.write_bytes(b"vars template")
+        inputs = {"fixture": "quit-timeout"}
+        swtpm = MagicMock()
+        killed = asyncio.Event()
+
+        class FakeProcess:
+            returncode = None
+
+            def __init__(self):
+                self.terminated = False
+                self.killed_process = False
+
+            def terminate(self):
+                self.terminated = True
+
+            def kill(self):
+                self.killed_process = True
+                killed.set()
+
+            async def wait(self):
+                await killed.wait()
+                self.returncode = -9
+                return self.returncode
+
+        process = FakeProcess()
+
+        class FakeQMP:
+            def __init__(self, path):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def save_state(self, path):
+                Path(path).write_bytes(b"state stream")
+
+            async def quit(self):
+                pass
+
+        def fake_start(job_dir):
+            tpm = Path(job_dir) / "tpm"
+            tpm.mkdir(mode=0o700)
+            (tpm / "state").write_bytes(b"tpm")
+            return swtpm
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[0] == "qemu-img":
+                Path(argv[-1]).write_bytes(b"overlay disk")
+            elif argv[0] == "genisoimage":
+                Path(argv[3]).write_bytes(b"seed iso")
+            return MagicMock(returncode=0)
+
+        async def fake_spawn(*argv, **kwargs):
+            return process
+
+        async def fake_ready(*args, **kwargs):
+            pass
+
+        async def scenario():
+            with (
+                patch.object(cape_windows, "OVMF_VARS_SECBOOT", template),
+                patch.object(cape_windows, "start_swtpm", side_effect=fake_start),
+                patch.object(cape_windows, "stop_swtpm"),
+                patch("cape_windows.subprocess.run", side_effect=fake_run),
+                patch("cape_windows.asyncio.create_subprocess_exec", side_effect=fake_spawn),
+                patch("cape_windows.wait_guest_ready", side_effect=fake_ready),
+                patch("cape_windows.QMP", FakeQMP),
+                patch("cape_windows.snapshot_inputs", return_value=inputs),
+                patch("cape_windows.check_snapshot_space", return_value=True),
+                patch.object(cape_windows, "PROCESS_QUIT_TIMEOUT", 0.02),
+                patch.object(cape_windows, "PROCESS_STOP_TIMEOUT", 0.02),
+            ):
+                with self.assertRaisesRegex(SnapshotError, "exited abnormally"):
+                    await build_snapshot(
+                        synthetic_entry(), web_settings(), config=self.config,
+                        profiles=self.profiles, revision=REVISION, root=self.root,
+                        work=work, snapshots_root=snapshots_root, timeout=30,
+                    )
+
+        asyncio.run(scenario())
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.killed_process)
+        self.assertEqual(list(snapshots_root.iterdir()), [])
 
     def test_wait_guest_ready_retries_tcp_and_display_then_settles(self):
         display = self.base / "display"

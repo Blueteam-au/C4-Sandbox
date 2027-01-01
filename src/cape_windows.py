@@ -313,6 +313,12 @@ def prepare_job(name, sample, entry, verifier, *, work=Path("/work"), config=CON
             with suppress(SnapshotError):
                 invalidate_snapshot(snapshot, snapshots_root)
             raise
+        expected_inputs = snapshot_inputs(
+            entry, settings, config=config,
+            revision=REVISION if revision is None else revision, root=root,
+        )
+        if snapshot != snapshot_key(expected_inputs) or manifest["inputs"] != expected_inputs:
+            raise SnapshotError("Snapshot does not match this Windows request.")
 
     job_dir = work / "windows-guest"
     _remove(job_dir)
@@ -464,11 +470,12 @@ async def _terminate_process(process, timeout=None):
 
 async def _wait_after_quit(process):
     if process.returncode is not None:
-        return
+        return process.returncode
     try:
-        await asyncio.wait_for(process.wait(), PROCESS_QUIT_TIMEOUT)
+        return await asyncio.wait_for(process.wait(), PROCESS_QUIT_TIMEOUT)
     except TimeoutError:
         await _terminate_process(process)
+        return process.returncode if process.returncode is not None else -1
 
 
 def _boot_timeout(profile, config, profile_id):
@@ -524,10 +531,11 @@ async def build_snapshot(entry, settings, *, config=CONFIG, profiles=PROFILES, r
             swtpm = start_swtpm(build_dir)
             swtpm_socket = build_dir / "swtpm.sock"
         seed = make_seed(build_dir, seed_payload(entry, settings, config))
+        display = build_dir / "display"
         command = qemu_command(
             build_dir, profile, settings, image, seed,
             ovmf_vars=ovmf_vars, swtpm_socket=swtpm_socket, config=config,
-            qmp=build_dir / "qmp.sock",
+            display=display, qmp=build_dir / "qmp.sock",
         )
         try:
             qemu = await asyncio.create_subprocess_exec(
@@ -542,9 +550,7 @@ async def build_snapshot(entry, settings, *, config=CONFIG, profiles=PROFILES, r
         state = build_dir / "state.bin"
         try:
             async with asyncio.timeout(timeout):
-                await wait_guest_ready(
-                    str(link[2]), AGENT_PORT, display_path(build_dir), timeout
-                )
+                await wait_guest_ready(str(link[2]), AGENT_PORT, display, timeout)
             async with QMP(build_dir / "qmp.sock") as qmp:
                 await qmp.save_state(state)
                 await qmp.quit()
@@ -552,8 +558,10 @@ async def build_snapshot(entry, settings, *, config=CONFIG, profiles=PROFILES, r
             raise SnapshotError("Windows snapshot guest did not become ready in time.") from error
         except QMPError as error:
             raise SnapshotError(f"Could not save Windows snapshot state: {error}") from error
-        await _wait_after_quit(qemu)
+        returncode = await _wait_after_quit(qemu)
         qemu = None
+        if returncode != 0:
+            raise SnapshotError("Windows snapshot builder QEMU exited abnormally.")
         if swtpm is not None:
             stop_swtpm(swtpm)
             swtpm = None
