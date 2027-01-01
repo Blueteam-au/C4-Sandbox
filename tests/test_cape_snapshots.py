@@ -330,7 +330,7 @@ class SnapshotStorageTests(unittest.TestCase):
 
     def test_constants_match_design(self):
         self.assertEqual(SNAPSHOT_ROOT, Path("/vms"))
-        self.assertEqual(SCHEMA, 1)
+        self.assertEqual(SCHEMA, 2)
         self.assertEqual(MANIFEST, "manifest.json")
         self.assertEqual(STAGING_PREFIX, ".build-")
         self.assertEqual(SNAPSHOT_MARGIN_MIB, 8192)
