@@ -398,6 +398,14 @@ class ManagedPhaseTests(unittest.TestCase):
             job.accept({"phase": "running", "task_id": 42}, 30)
             self.assertEqual(job.deadline, 20 + CAPE["deadline_seconds"])
 
+    def test_ui_preparing_label_only_while_job_is_running(self):
+        source = (ROOT / "src/static/app.js").read_text(encoding="utf-8")
+        self.assertRegex(
+            source,
+            r'const stateLabel = job => job\?\.status === "running" && job\.cape\?\.phase === "preparing"',
+        )
+        self.assertRegex(source, r'\?\s*"Preparing"\s*:\s*states\[job\.status\]')
+
 
 class PrivateAPITests(unittest.IsolatedAsyncioTestCase):
     async def test_binary_and_options_posted_together(self):

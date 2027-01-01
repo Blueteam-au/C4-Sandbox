@@ -14,7 +14,7 @@ import cape_windows
 from catalog import unique_fields, uses_local_windows
 from cape_live import LiveRelay, deny_redirect
 from cape_report import ReportError, integer, load_report, obj
-from environments import CAPE, CONFIG, LIMITS, MAX_FILE, REVISION, cape_environment, cape_task_fields
+from environments import CAPE, CONFIG, LIMITS, MAX_FILE, PROFILES, REVISION, cape_environment, cape_task_fields
 
 
 def decode_request(data):
@@ -106,6 +106,23 @@ async def analyse(client, name, sample, environment, progress, live=None):
     return result
 
 
+def managed_timeout(environment):
+    deadline = CAPE["deadline_seconds"]
+    if environment.get("platform") != "windows":
+        return deadline
+    profile_id = environment.get("profile")
+    boot_timeout = None
+    try:
+        boot_timeout = CAPE["managed"]["windows"]["profiles"][profile_id]["boot_timeout"]
+    except (KeyError, TypeError):
+        profile = PROFILES.get(profile_id) if hasattr(PROFILES, "get") else None
+        boot_timeout = getattr(profile, "boot_timeout", None)
+    if (not isinstance(boot_timeout, (int, float)) or isinstance(boot_timeout, bool)
+            or boot_timeout <= 0):
+        return deadline
+    return deadline + boot_timeout
+
+
 async def process(channel, data, auth, live=None):
     async def progress(task, phase):
         if task is None:
@@ -120,7 +137,7 @@ async def process(channel, data, auth, live=None):
         elif "managed" in CAPE:
             from cape_managed import analyse_managed
 
-            async with asyncio.timeout(CAPE["deadline_seconds"]):
+            async with asyncio.timeout(managed_timeout(environment)):
                 report = await analyse_managed(sample_name(name), sample, environment, progress, live)
         else:
             token, context = auth

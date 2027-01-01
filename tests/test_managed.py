@@ -881,3 +881,57 @@ class ManagedTests(TestCase):
                 asyncio.run(scenario())
         prepare.assert_not_called()
         cleanup.assert_called_once_with()
+
+    def test_worker_extends_timeout_for_windows_snapshot_preparation_budget(self):
+        config = windows_managed_config()
+        windows_environment = deepcopy(WINDOWS_ENTRY) | {"settings": dict(WINDOWS_SETTINGS)}
+        linux_environment = deepcopy(ENTRY) | {"settings": dict(
+            duration=120, network="web", package="auto", arguments="", enforce_timeout=True,
+            procdump=False, vcpus=2, memory_mib=2048, resolution="1280x720",
+        )}
+
+        class FakeTimeout:
+            def __init__(self, delay, *args, **kwargs):
+                self.delay = delay
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class Channel:
+            def __init__(self):
+                self.sent = []
+
+            async def send_json(self, data):
+                self.sent.append(data)
+
+            async def send_str(self, data):
+                self.sent.append(data)
+
+        seen = []
+
+        def fake_timeout(delay, *args, **kwargs):
+            seen.append(delay)
+            return FakeTimeout(delay, *args, **kwargs)
+
+        with (
+            patch.dict(CAPE, config["cape"]),
+            patch("cape_worker.asyncio.timeout", side_effect=fake_timeout),
+            patch("cape_managed.analyse_managed", AsyncMock(return_value={"loaded": True})),
+        ):
+            for environment in (windows_environment, linux_environment):
+                with self.subTest(platform=environment["platform"]):
+                    seen.clear()
+                    channel = Channel()
+                    with patch("cape_worker.decode_request",
+                               return_value=("sample.bin", environment, b"payload")):
+                        asyncio.run(cape_worker.process(channel, b"", None, None))
+                    expected = CAPE["deadline_seconds"]
+                    if environment["platform"] == "windows":
+                        expected += config["cape"]["managed"]["windows"]["profiles"][
+                            "windows-11-cape"]["boot_timeout"]
+                    self.assertEqual(seen, [expected])
+                    self.assertTrue(channel.sent)
+                    self.assertIn('"report"', channel.sent[-1])

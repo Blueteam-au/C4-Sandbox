@@ -11,7 +11,8 @@ const states = {
   queued: "Queued", booting: "Starting", running: "Running", preparing: "Preparing", stopped: "Stopped",
   expired: "Expired", cancelled: "Cancelled", failed: "Failed", completed: "Completed"
 };
-const stateLabel = job => job?.cape?.phase === "preparing" ? "Preparing" : states[job.status];
+const stateLabel = job => job?.status === "running" && job.cape?.phase === "preparing" ?
+  "Preparing" : states[job.status];
 const active = job => job && ["queued", "booting", "running"].includes(job.status);
 const date = job => new Date(job.created).toLocaleString();
 const bytes = item => item.size == null ? "Unknown size" : item.size.toLocaleString() + " bytes";
