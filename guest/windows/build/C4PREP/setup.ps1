@@ -87,6 +87,12 @@ while ((Get-Date) -lt $end) {
     }
     $services = @{ viostor = 'boot'; vioscsi = 'boot'; netkvm = 'demand' }
     foreach ($name in $services.Keys) {
+        & sc.exe query $name *> $null
+        if ($LASTEXITCODE -ne 0) {
+            if ($name -eq 'viostor') { throw ("viostor service missing with exit code " + $LASTEXITCODE) }
+            Log ("service not present " + $name)
+            continue
+        }
         & sc.exe config $name start= $services[$name] *>> $log
         if ($LASTEXITCODE -ne 0) { throw ("sc config " + $name + " failed with exit code " + $LASTEXITCODE) }
     }
