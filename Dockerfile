@@ -71,6 +71,18 @@ RUN chmod 0755 /app/cape_host && ln -s /work/index_memory.yarc /opt/CAPEv2/data/
     && setpriv --reuid=10001 --regid=10001 --clear-groups python3 -c "import cape_host.server"
 CMD ["python3", "cape_network.py"]
 
+FROM ${BASE} AS windows-builder
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+    qemu-system-x86 qemu-utils ovmf swtpm genisoimage python3 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/c4/windows-build
+COPY guest/windows/build/ /opt/c4/windows-build/guest/windows/build/
+COPY --chmod=0644 guest/windows/c4-agent.ps1 /opt/c4/windows-build/guest/windows/c4-agent.ps1
+COPY --from=cape-build /opt/CAPEv2/agent /opt/cape/agent
+COPY --from=cape-build /opt/CAPEv2/analyzer/windows /opt/cape/analyzer/windows
+ENV C4_CAPE_DIR=/opt/cape
+CMD ["python3", "/opt/c4/windows-build/guest/windows/build/build.py", "--media", "/media", "--output", "/out", "--work", "/build-work"]
+
 FROM runtime AS egress
 RUN apt-get update -qq && apt-get install -y --no-install-recommends nftables && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0644 src/catalog.py src/environments.py src/egress.py src/worker.py ./
