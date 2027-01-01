@@ -290,8 +290,8 @@ def _progress_watcher(name, raw, serial_log, stop):
         )
 
 
-def _press_boot_key(monitor, timeout=45.0):
-    """Send the Windows CD boot prompt key through the QEMU monitor socket."""
+def _press_boot_key(monitor, raw, timeout=120.0):
+    """Answer the Windows ISO prompts until the guest starts writing its disk."""
 
     deadline = time.monotonic() + timeout
     while not Path(monitor).is_file() and time.monotonic() < deadline:
@@ -308,9 +308,13 @@ def _press_boot_key(monitor, timeout=45.0):
                 time.sleep(0.2)
         else:
             return
-        sock.sendall(b"system_reset\n")
-        time.sleep(1.0)
-        for _ in range(150):
+        time.sleep(5.0)
+        while time.monotonic() < deadline:
+            try:
+                if raw.stat().st_blocks * 512 > 64 * 1024 * 1024:
+                    break
+            except OSError:
+                pass
             try:
                 sock.sendall(b"sendkey spc\n")
                 time.sleep(0.15)
@@ -547,7 +551,7 @@ def build_image(
             progress_thread = None
             if run is subprocess.run:
                 threading.Thread(
-                    target=_press_boot_key, args=(monitor,), daemon=True
+                    target=_press_boot_key, args=(monitor, raw), daemon=True
                 ).start()
                 progress_thread = threading.Thread(
                     target=_progress_watcher,
