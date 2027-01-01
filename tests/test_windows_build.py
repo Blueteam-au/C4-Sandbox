@@ -50,13 +50,16 @@ class FakeProcess:
 class FakeRun:
     """Records commands and simulates the file side effects of qemu-img/genisoimage."""
 
-    def __init__(self, fail_on=None):
+    def __init__(self, fail_on=None, serial_marker="C4PREP_SUCCESS"):
         self.calls = []
+        self.timeouts = []
         self.processes = []
         self.fail_on = fail_on
+        self.serial_marker = serial_marker
 
     def __call__(self, cmd, check=False, timeout=None):
         self.calls.append(list(cmd))
+        self.timeouts.append(timeout)
         if self.fail_on is not None and self.fail_on(cmd):
             raise subprocess.CalledProcessError(1, cmd)
         if cmd[:2] == ["qemu-img", "create"]:
@@ -65,6 +68,10 @@ class FakeRun:
             Path(cmd[-1]).write_bytes(b"compressed qcow2 " + Path(cmd[-2]).name.encode())
         elif cmd[:1] == ["genisoimage"]:
             Path(cmd[cmd.index("-output") + 1]).write_bytes(b"iso")
+        elif cmd[:1] == ["qemu-system-x86_64"] and self.serial_marker is not None:
+            token = cmd[cmd.index("-serial") + 1]
+            if token.startswith("file:"):
+                Path(token[5:]).write_text(self.serial_marker + "\n", encoding="utf-8")
         process = FakeProcess()
         self.processes.append(process)
         return process
@@ -194,10 +201,17 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertIn("payload.iso", joined)
         self.assertIn("unattend.iso", joined)
         self.assertNotIn("-no-reboot", install)
+        self.assertIn("-serial", install)
+        serial_token = install[install.index("-serial") + 1]
+        self.assertTrue(serial_token.startswith("file:"))
+        self.assertTrue(serial_token.endswith("serial.log"))
 
         converts = [cmd for cmd in fake.calls if cmd[:2] == ["qemu-img", "convert"]]
         self.assertEqual(len(converts), 1)
         self.assertEqual(converts[0][2:5], ["-O", "qcow2", "-c"])
+        convert_index = fake.calls.index(converts[0])
+        self.assertEqual(fake.timeouts[convert_index], self.runner.CONVERT_TIMEOUT)
+        self.assertGreaterEqual(fake.timeouts[convert_index], 3600)
         checks = [cmd for cmd in fake.calls if cmd[:2] == ["qemu-img", "check"]]
         self.assertEqual(len(checks), 1)
         self.assertEqual(result["name"], "server-2025")
@@ -296,6 +310,61 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertEqual(list(self.output.glob("*.qcow2")), [])
         self.assertEqual(list(self.output.glob("*.tmp")), [])
         self.assertEqual([path for path in self.work.rglob("*") if path.is_file()], [])
+
+    def test_build_image_rejects_failed_or_missing_completion_marker(self):
+        cases = (
+            ("failure marker", "C4PREP_FAILED dism driver viostor failed"),
+            ("failure after success", "C4PREP_SUCCESS\nC4PREP_FAILED schtasks failed"),
+            ("missing marker", None),
+        )
+        for label, marker in cases:
+            with self.subTest(case=label):
+                out = self.root / ("out-" + label.replace(" ", "-"))
+                out.mkdir()
+                fake = FakeRun(serial_marker=marker)
+                with self.assertRaises(self.runner.BuildError):
+                    self.runner.build_image(
+                        "server-2025", self.media, out, work=self.work, run=fake
+                    )
+                self.assertEqual(
+                    [cmd for cmd in fake.calls if cmd[:2] == ["qemu-img", "convert"]], []
+                )
+                self.assertEqual(list(out.glob("*.qcow2")), [])
+                self.assertEqual(list(out.glob("*.tmp")), [])
+                self.assertEqual(
+                    [path for path in self.work.rglob("*") if path.is_file()], []
+                )
+
+    def test_guest_setup_script_fails_closed_and_signals_completion(self):
+        setup = (BUILD_DIR / "C4PREP" / "setup.ps1").read_text(encoding="utf-8")
+        for phrase in (
+            "$ErrorActionPreference = 'Stop'",
+            "[System.IO.Ports.SerialPort]::new('COM1'",
+            "Signal 'C4PREP_SUCCESS'",
+            "C4PREP_FAILED",
+            "C4Sandbox2026",
+            "if ($p.ExitCode -ne 0)",
+            "throw 'python missing'",
+            "pip install failed",
+            "import win32api, requests",
+            "cape file missing:",
+            "throw 'no virtio media'",
+            "missing virtio driver ",
+            "dism driver ",
+            "sc config ",
+            "pnputil scan-devices failed",
+            "autologon verification failed",
+            "C4Agent task creation failed",
+            "C4Agent task verification failed",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, setup)
+        self.assertNotIn("$ErrorActionPreference = 'Continue'", setup)
+        self.assertNotIn("$completed = $true", setup)
+        self.assertLess(setup.index("Signal 'C4PREP_SUCCESS'"), setup.index("shutdown.exe"))
+        failure_block = setup[setup.index("} catch {"):]
+        self.assertIn("Signal (\"C4PREP_FAILED ", failure_block)
+        self.assertIn("shutdown.exe", failure_block)
 
     def test_build_all_uses_supplied_manifest_for_image_selection(self):
         manifest = json.loads(json.dumps(self.manifest))

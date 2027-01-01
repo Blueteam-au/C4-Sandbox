@@ -31,8 +31,12 @@ OUTPUT_RESERVE = 8 * GIB
 MIN_INSTALLED_BYTES = 4 * GIB
 
 INSTALL_TIMEOUT = 6 * 60 * 60
+CONVERT_TIMEOUT = 2 * 60 * 60
 TOOL_TIMEOUT = 300
 SWTPM_TIMEOUT = 30
+
+SUCCESS_MARKER = "C4PREP_SUCCESS"
+FAILURE_MARKER = "C4PREP_FAILED"
 
 CONTROL_MAC = "52:54:00:12:34:56"
 WEB_MAC = "52:54:00:12:34:57"
@@ -253,7 +257,9 @@ def _genisoimage(run, iso, source, volid, processes):
     _execute(run, cmd, timeout=TOOL_TIMEOUT, processes=processes)
 
 
-def _qemu_command(name, phase, variant, *, raw, code, vars_path, tpm_sock, trigger, drives):
+def _qemu_command(
+    name, phase, variant, *, raw, code, vars_path, tpm_sock, trigger, drives, serial_log
+):
     secure = bool(variant.get("secure_boot"))
     machine = "q35,accel=kvm,smm=on" if secure else "q35,accel=kvm"
     cmd = [
@@ -292,6 +298,7 @@ def _qemu_command(name, phase, variant, *, raw, code, vars_path, tpm_sock, trigg
         "-device", "usb-tablet,bus=xhci.0",
         "-vga", "std",
         "-display", "none",
+        "-serial", f"file:{serial_log}",
     ]
     return cmd
 
@@ -320,6 +327,25 @@ def _stage_payload(staging, paths):
     shutil.copytree(analyzer_dir, cape_target / "analyzer" / "windows")
 
     return payload, staging / "payload.iso"
+
+
+def _verify_completion(serial_log):
+    serial_log = Path(serial_log)
+    if not serial_log.is_file():
+        raise BuildError(
+            f"guest completion marker is missing (no serial log at {serial_log})"
+        )
+    lines = [
+        line.strip()
+        for line in serial_log.read_text(encoding="utf-8", errors="replace").splitlines()
+    ]
+    failures = [line for line in lines if line.startswith(FAILURE_MARKER)]
+    if failures:
+        raise BuildError(f"guest preparation failed: {failures[0]}")
+    if SUCCESS_MARKER not in lines:
+        raise BuildError(
+            f"guest completion marker {SUCCESS_MARKER!r} was not reported on the serial log"
+        )
 
 
 def _verify_installed_disk(raw):
@@ -414,6 +440,7 @@ def build_image(
         drives = (os_iso, unattend_iso, payload_iso, virtio_iso)
         tpm_sock = staged / "swtpm.sock"
         pidfile = staged / "swtpm.pid"
+        serial_log = staged / "serial.log"
         tpm_started = False
         if variant.get("tpm"):
             tpm_state = staged / "tpm"
@@ -437,6 +464,7 @@ def build_image(
                 name, phase, variant,
                 raw=raw, code=code, vars_path=vars_path,
                 tpm_sock=tpm_sock, trigger=trigger, drives=drives,
+                serial_log=serial_log,
             )
             _execute(run, cmd, timeout=INSTALL_TIMEOUT, processes=processes)
         finally:
@@ -448,11 +476,12 @@ def build_image(
                     except FileNotFoundError:
                         pass
 
+        _verify_completion(serial_log)
         _verify_installed_disk(raw)
         _execute(
             run,
             ["qemu-img", "convert", "-O", "qcow2", "-c", str(raw), str(temp_output)],
-            timeout=TOOL_TIMEOUT,
+            timeout=CONVERT_TIMEOUT,
             processes=processes,
         )
         if not temp_output.is_file() or temp_output.stat().st_size <= 0:
