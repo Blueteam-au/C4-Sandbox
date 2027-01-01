@@ -8,9 +8,10 @@ import {button, clock, copy, describeList, dialog, el, icon, message, node, rang
 const modes = {inspect: "Manual inspection", run: "Executable", shell: "Bash script",
   "cape-import": "CAPEv2 JSON", "cape-submit": "CAPEv2 task"};
 const states = {
-  queued: "Queued", booting: "Starting", running: "Running", stopped: "Stopped",
+  queued: "Queued", booting: "Starting", running: "Running", preparing: "Preparing", stopped: "Stopped",
   expired: "Expired", cancelled: "Cancelled", failed: "Failed", completed: "Completed"
 };
+const stateLabel = job => job?.cape?.phase === "preparing" ? "Preparing" : states[job.status];
 const active = job => job && ["queued", "booting", "running"].includes(job.status);
 const date = job => new Date(job.created).toLocaleString();
 const bytes = item => item.size == null ? "Unknown size" : item.size.toLocaleString() + " bytes";
@@ -143,7 +144,7 @@ function summary(job) {
   el("network-label").title = guest?.connectivity || "";
   el("before-task").textContent = guest?.connectivity || "";
   el("console").dataset.state = job?.status || "ready";
-  el("state").textContent = job ? states[job.status] : "Ready";
+  el("state").textContent = job ? stateLabel(job) : "Ready";
   el("strip").textContent = running ? "Interactive session" : done ? "Private report" : "Private analysis";
   el("name").textContent = job?.name || file?.name || "C4 Sandbox";
   el("name").title = job ? job.name + " · File details" : "C4 Sandbox";
@@ -305,14 +306,14 @@ function history() {
   const query = el("history-search").value.toLowerCase().trim();
   const matches = sessions.filter(job => [job.name, job.label, job.sha256].join(" ").toLowerCase().includes(query));
   el("history").replaceChildren(...matches.map(job => {
-    const row = button(job.name, () => openTask(job.id), node("strong", job.name), node("span", states[job.status]),
+    const row = button(job.name, () => openTask(job.id), node("strong", job.name), node("span", stateLabel(job)),
       node("time", date(job)), node("small", job.label + " · " + job.count + " events"));
     row.classList.toggle("current", job.id === selected);
     return row;
   }));
   if (!matches.length) el("history").append(node("p", query ? "No matching tasks." : "No tasks yet."));
   el("recent").replaceChildren(...sessions.slice(0, 3).map(job => {
-    const row = button(job.name + " · " + states[job.status], () => openTask(job.id),
+    const row = button(job.name + " · " + stateLabel(job), () => openTask(job.id),
       icon(job.pool === "cape" ? "report" : "monitor"), node("span", job.name));
     row.classList.toggle("current", selected === job.id);
     return row;

@@ -261,6 +261,10 @@ class Service:
             raise web.HTTPNotFound()
         if request.method == "DELETE":
             job.finish("cancelled" if job.status == "queued" else "stopped", monotonic())
+            if getattr(job, "cape", {}).get("phase") == "preparing":
+                for slot in list(self.slots):
+                    if slot.job is job and not slot.channel.closed:
+                        await slot.channel.close()
         if request.path.endswith("/pcap"):
             capture = getattr(job, "capture", None)
             if not isinstance(capture, str) or not CAPTURE.fullmatch(capture):

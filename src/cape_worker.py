@@ -9,6 +9,7 @@ import ssl
 
 import aiohttp
 
+import cape_snapshots
 import cape_windows
 from catalog import unique_fields, uses_local_windows
 from cape_live import LiveRelay, deny_redirect
@@ -107,7 +108,10 @@ async def analyse(client, name, sample, environment, progress, live=None):
 
 async def process(channel, data, auth, live=None):
     async def progress(task, phase):
-        await channel.send_json(dict(task_id=task, phase=phase))
+        if task is None:
+            await channel.send_json({"phase": phase})
+        else:
+            await channel.send_json(dict(task_id=task, phase=phase))
 
     try:
         name, environment, sample = decode_request(data)
@@ -136,7 +140,7 @@ async def process(channel, data, auth, live=None):
                     if live:
                         await live.stop()
         await channel.send_str(json.dumps({"report": report}, ensure_ascii=False, separators=(",", ":")))
-    except ReportError as error:
+    except (ReportError, cape_snapshots.SnapshotError) as error:
         await channel.send_json(dict(error=str(error)))
     except (TimeoutError, aiohttp.ClientError, OSError):
         message = ("C4 could not complete the managed CAPEv2 run within the worker limits." if "managed" in CAPE
@@ -164,6 +168,7 @@ async def run(channel, auth):
 async def main():
     if uses_local_windows(CONFIG):
         cape_windows.cleanup_work()
+        cape_snapshots.cleanup_staging()
         cape_windows.verify_guest_images()
     auth = credentials() if CAPE["api_url"] else None
     async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path="/cape-broker/worker.sock")) as client:

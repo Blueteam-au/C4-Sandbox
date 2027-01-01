@@ -38,7 +38,27 @@ def task_options(name, entry, verifier):
     return dict(file_path=str(WORK / "input" / name), user_id=1, **cape_task_fields(entry, verifier))
 
 
-def prepare(name, sample, entry, verifier):
+def windows_entry(entry):
+    if entry.get("platform") != "windows":
+        return entry
+    settings = entry.get("settings")
+    if not isinstance(settings, dict) or "network" in settings:
+        return entry
+    profile = PROFILES.get(entry.get("profile")) if hasattr(PROFILES, "get") else None
+    network = getattr(profile, "network", None)
+    if network is None:
+        try:
+            network = CAPE["managed"]["windows"]["profiles"][entry["profile"]]["network"]
+        except (KeyError, TypeError):
+            network = None
+    if network is None:
+        return entry
+    return dict(entry, settings=dict(settings, network=network))
+
+
+def prepare(name, sample, entry, verifier, *, snapshot=None):
+    if entry.get("platform") == "windows":
+        entry = windows_entry(entry)
     settings = entry["settings"]
     profile = PROFILES[entry["profile"]]
     managed = CAPE["managed"]
@@ -94,8 +114,10 @@ ip = {link[2]}
 interface = c4ctl
 """)
     if platform == "windows":
-        desktop = dict(cape_windows.prepare_job(name, sample, entry, verifier, work=WORK),
-                       platform="windows")
+        desktop = dict(
+            cape_windows.prepare_job(name, sample, entry, verifier, work=WORK, snapshot=snapshot),
+            platform="windows",
+        )
     else:
         desktop = dict(display=str(WORK / "display"), ip=str(link[2]),
                        capture_ip=str(IPv4Network(CONFIG["linux"]["guest_cidr"])[15]),
@@ -164,12 +186,20 @@ async def cape_process(stage, *arguments):
 
 async def analyse_managed(name, sample, entry, progress, live):
     platform = entry["platform"]
+    if platform == "windows":
+        entry = windows_entry(entry)
     swtpm = None
     task = None
     digest = sha256(sample).hexdigest()
     capture = None
     try:
-        prepare(name, sample, entry, live.verifier)
+        snapshot = None
+        if platform == "windows":
+            snapshot = await cape_windows.ensure_snapshot(entry, entry["settings"], progress=progress)
+        if platform == "windows":
+            prepare(name, sample, entry, live.verifier, snapshot=snapshot)
+        else:
+            prepare(name, sample, entry, live.verifier)
         async with cape_process("submission", "c4_submit.py"):
             pass
         task = int((WORK / "task").read_text())

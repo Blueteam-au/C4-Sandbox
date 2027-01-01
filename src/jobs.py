@@ -7,7 +7,7 @@ import json
 import re
 import secrets
 
-from environments import CAPE, CAPE_MODES, DEFAULT_PROFILE, LIMITS, MAX_FILE, REVISION, cape_environment, resolve
+from environments import CAPE, CAPE_MODES, DEFAULT_PROFILE, LIMITS, MAX_FILE, PROFILES, REVISION, cape_environment, resolve
 
 MAX_PENDING_BYTES = LIMITS["pending_mib"] * 1024 * 1024
 MAX_PENDING = LIMITS["queued_jobs"]
@@ -265,6 +265,25 @@ class CapeJob(Job):
             else:
                 self.gap = True
 
+    def managed_profile(self):
+        if self.mode != "cape-submit" or not self.cape.get("managed"):
+            return None
+        profile_ids = [
+            entry.get("profile") for entry in CAPE.get("environments", ())
+            if isinstance(entry, dict) and entry.get("id") == self.profile.id
+        ]
+        profile_ids.append(self.profile.id)
+        for profile_id in profile_ids:
+            try:
+                profile = PROFILES[profile_id]
+            except (KeyError, TypeError):
+                continue
+            if (getattr(profile, "pool", None) == "windows-cape"
+                    and isinstance(getattr(profile, "boot_timeout", None), (int, float))
+                    and not isinstance(profile.boot_timeout, bool) and profile.boot_timeout > 0):
+                return profile
+        return None
+
     def accept(self, data, now):
         if self.ended is not None:
             return
@@ -279,14 +298,27 @@ class CapeJob(Job):
             return
         if "report" not in data:
             phase, task = data.get("phase"), data.get("task_id")
+            if phase == "preparing":
+                profile = self.managed_profile()
+                if (profile is None or self.cape["task_id"] is not None
+                        or data.get("task_id") is not None):
+                    self.finish("failed", now)
+                    return
+                self.status = "running"
+                self.cape["phase"] = "preparing"
+                self.deadline = now + CAPE["deadline_seconds"] + profile.boot_timeout
+                return
             if (self.mode != "cape-submit" or type(task) is not int or not 0 < task <= 0xffffffff
                     or self.cape["task_id"] not in (None, task)
                     or phase not in ("pending", "running", "distributed", "completed",
                                      "distributed_completed", "reported")):
                 self.finish("failed", now)
                 return
+            first = self.cape["task_id"] is None
             self.status = "running"
             self.cape.update(phase=phase, task_id=task)
+            if first:
+                self.deadline = now + CAPE["deadline_seconds"]
             if self.profile.live and phase in ("completed", "distributed_completed", "reported"):
                 self.cape["live"] = "ended"
             return

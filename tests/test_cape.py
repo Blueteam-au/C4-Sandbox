@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -18,7 +19,7 @@ import yaml
 from cape_report import ReportError, load_report
 from cape_worker import analyse, decode_request, run
 from catalog import catalog
-from environments import CAPE, CONFIG, MAX_FILE, REVISION, compose_env, encode_job
+from environments import CAPE, CONFIG, MAX_FILE, PROFILES, REVISION, compose_env, encode_job
 from jobs import Pool, Rejected
 from web import Service
 
@@ -266,6 +267,136 @@ class ConfigurationTests(unittest.TestCase):
                 job.accept({"report": report()}, 3)
                 self.assertEqual(job.status, "failed")
                 self.assertIsNone(job.findings)
+
+
+def windows_managed():
+    config = deepcopy(CONFIG)
+    managed = {
+        "revision": "a" * 40,
+        "control_cidr": "192.168.119.0/30",
+        "result_port": 2042,
+        "poll_ms": 200,
+        "worker_cpus": 4,
+        "worker_memory_mib": 16384,
+        "scratch_mib": 1024,
+        "windows": {
+            "images": {
+                "client": {
+                    "path": "/app/windows/client.qcow2",
+                    "sha256": "b" * 64,
+                    "kind": "client",
+                    "firmware": "uefi",
+                    "secure_boot": True,
+                    "tpm": True,
+                    "disk_gib": 80,
+                },
+            },
+            "profiles": {
+                "windows-11-cape": {
+                    "label": "Windows 11",
+                    "image": "client",
+                    "vcpus": [2],
+                    "memory_mib": [4096],
+                    "resolution": ["1280x720"],
+                    "duration": [120],
+                    "boot_timeout": 420,
+                    "network": "web",
+                },
+            },
+        },
+    }
+    entry = {
+        "id": "c4-windows",
+        "label": "C4 Windows",
+        "machine": "win11",
+        "platform": "windows",
+        "live": True,
+        "profile": "windows-11-cape",
+        "analysis_seconds": 120,
+        "run": {"duration": [120], "network": ["web", "offline"]},
+    }
+    config["cape"].update(workers=1, api_url="", managed=managed, environments=[entry])
+    profiles = dict(PROFILES)
+    profiles["windows-11-cape"] = SimpleNamespace(
+        id="windows-11-cape", pool="windows-cape", image="client", network="web",
+        boot_timeout=420, vcpus=(2,), memory_mib=(4096,), resolution=("1280x720",),
+        duration=(120,), modes=("inspect",), web_ports=(80,),
+    )
+    return config, profiles
+
+
+class ManagedPhaseTests(unittest.TestCase):
+    def windows_job(self, config, profiles, now=0):
+        with patch.dict(CAPE, config["cape"]), patch("jobs.PROFILES", profiles), \
+                patch("environments.PROFILES", profiles):
+            pool = Pool()
+            job = pool.submit("alice", "sample.bin", "cape-submit", FILE, now, "c4-windows")
+            return pool.claim(now, "cape")
+
+    def test_managed_windows_preparing_phase_extends_deadline_and_is_cancellable(self):
+        config, profiles = windows_managed()
+        with patch.dict(CAPE, config["cape"]), patch("jobs.PROFILES", profiles), \
+                patch("environments.PROFILES", profiles):
+            pool = Pool()
+            job = pool.submit("alice", "sample.bin", "cape-submit", FILE, 0, "c4-windows")
+            job = pool.claim(0, "cape")
+            now = 10
+            job.accept({"phase": "preparing"}, now)
+            self.assertEqual(job.status, "running")
+            self.assertEqual(job.cape["phase"], "preparing")
+            self.assertIsNone(job.cape["task_id"])
+            self.assertEqual(
+                job.deadline,
+                now + CAPE["deadline_seconds"] + profiles["windows-11-cape"].boot_timeout,
+            )
+            self.assertGreater(job.summary(now)["remaining"], CAPE["deadline_seconds"])
+            job.finish("stopped", now + 1)
+            self.assertEqual(job.status, "stopped")
+
+    def test_preparing_phase_rejects_task_id_after_task_phase_and_non_managed_jobs(self):
+        config, profiles = windows_managed()
+        with patch.dict(CAPE, config["cape"]), patch("jobs.PROFILES", profiles), \
+                patch("environments.PROFILES", profiles):
+            with_task = self.windows_job(config, profiles)
+            with_task.accept({"phase": "preparing", "task_id": 42}, 10)
+            self.assertEqual(with_task.status, "failed")
+
+            after_task = self.windows_job(config, profiles, now=10)
+            after_task.accept({"phase": "pending", "task_id": 42}, 11)
+            after_task.accept({"phase": "preparing"}, 12)
+            self.assertEqual(after_task.status, "failed")
+
+        with patch.dict(CAPE, workers=1, api_url=ENDPOINT):
+            pool = Pool()
+            remote = pool.submit("alice", "sample.bin", "cape-submit", FILE, 0, "default")
+            remote = pool.claim(0, "cape")
+            remote.accept({"phase": "preparing"}, 10)
+            self.assertEqual(remote.status, "failed")
+
+        with patch.dict(CAPE, workers=1):
+            pool = Pool()
+            imported = pool.submit("alice", "report.json", "cape-import", EXAMPLE, 0)
+            imported = pool.claim(0, "cape")
+            imported.accept({"phase": "preparing"}, 10)
+            self.assertEqual(imported.status, "failed")
+
+    def test_managed_windows_task_phase_resets_deadline(self):
+        config, profiles = windows_managed()
+        with patch.dict(CAPE, config["cape"]), patch("jobs.PROFILES", profiles), \
+                patch("environments.PROFILES", profiles):
+            pool = Pool()
+            job = pool.submit("alice", "sample.bin", "cape-submit", FILE, 0, "c4-windows")
+            job = pool.claim(0, "cape")
+            job.accept({"phase": "preparing"}, 10)
+            self.assertEqual(
+                job.deadline,
+                10 + CAPE["deadline_seconds"] + profiles["windows-11-cape"].boot_timeout,
+            )
+            job.accept({"phase": "pending", "task_id": 42}, 20)
+            self.assertEqual(job.deadline, 20 + CAPE["deadline_seconds"])
+            self.assertEqual((job.cape["phase"], job.cape["task_id"]), ("pending", 42))
+            job.accept({"phase": "running", "task_id": 42}, 30)
+            self.assertEqual(job.deadline, 20 + CAPE["deadline_seconds"])
 
 
 class PrivateAPITests(unittest.IsolatedAsyncioTestCase):
