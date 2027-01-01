@@ -1,0 +1,4 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce]
+"C4Resume"="cmd.exe /c for %d in (D E F G H) do if exist %d:\\C4PREP\\setup3.ps1 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File %d:\\C4PREP\\setup3.ps1"

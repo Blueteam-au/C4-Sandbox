@@ -1,9 +1,34 @@
 # Windows guest image recipe
 
 This directory holds the offline preparation recipe and boot bootstrap for the
-local QEMU Windows images used by managed CAPE analysis. The images are built on
-an isolated workstation from licensed installation media; nothing in this
-recipe downloads Windows components or fetches updates.
+local QEMU Windows images used by managed CAPE analysis. The images are rebuilt
+on the sandbox host from an offline input bundle staged at
+`/var/lib/c4-sandbox/windows-media/` (or on an isolated workstation with the
+same media); nothing in this recipe downloads Windows components or fetches
+updates.
+
+## Committed build assets
+
+The working automated build recipe is committed under `build/`:
+
+- `build/inputs.json` describes the required offline input filenames, both
+  image variants (`server-2025` with kind `server` and `client-11` with kind
+  `client`), and the pinned CAPE revision `dadfb44166a7e0b5019dc5df0172a3a517996907`.
+- `build/autounattend_server.xml` and `build/autounattend_win11.xml` are the
+  unattended installation answer files for Windows Server 2025 and Windows 11.
+- `build/C4PREP/` is the guest payload installed during preparation (the
+  `setup*.ps1` steps, driver repair scripts, `requirements.txt`, helper
+  commands and a byte-identical copy of `c4-agent.ps1`).
+- `build/scripts/` contains the QEMU boot, seed and offline registry helpers
+  used to build, repair, resume and test both images.
+
+The offline input bundle under `/var/lib/c4-sandbox/windows-media/` contains
+the Windows Server 2025 ISO, Windows 11 ISO, `virtio-win.iso`, Python 3.11 x64
+installer, Python wheels, and the pinned CAPE revision components
+(`agent/` and `analyzer/windows/`). See `build/README.md` for the payload
+layout and sandbox-host rebuild flow. Keep `build/C4PREP/c4-agent.ps1` in sync
+with `c4-agent.ps1` in this directory; never commit installation media,
+binaries, wheels, keys, credentials or generated images.
 
 ## Images
 
@@ -47,6 +72,9 @@ Create the preparation VM with the same devices used at analysis time:
   ISO/WSUS media only.
 
 ## Offline OS preparation
+
+The steps below describe what the committed `build/` recipe automates; follow
+them manually only when repairing or adapting the recipe.
 
 1. Install Windows unattended from the offline ISO into the q35 UEFI/BIOS VM.
    Do not enter a product key and do not enable internet activation.

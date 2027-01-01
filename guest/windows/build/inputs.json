@@ -1,0 +1,48 @@
+{
+  "cape_revision": "dadfb44166a7e0b5019dc5df0172a3a517996907",
+  "media_dir": "/var/lib/c4-sandbox/windows-media",
+  "offline_inputs": {
+    "windows_server_2025_iso": "windows-server-2025.iso",
+    "windows_11_iso": "windows-11.iso",
+    "virtio_iso": "virtio-win.iso",
+    "python_installer": "python-installer.exe",
+    "wheels": [
+      "pywin32-312-cp311-cp311-win_amd64.whl",
+      "requests-2.34.2-py3-none-any.whl",
+      "urllib3-2.8.1-py3-none-any.whl",
+      "idna-3.22-py3-none-any.whl",
+      "charset_normalizer-3.5.3-cp311-cp311-win_amd64.whl",
+      "certifi-2026.11.20-py3-none-any.whl"
+    ],
+    "cape_components": {
+      "source": "https://github.com/kevoreilly/CAPEv2",
+      "revision": "dadfb44166a7e0b5019dc5df0172a3a517996907",
+      "paths": [
+        "agent/",
+        "analyzer/windows/"
+      ]
+    }
+  },
+  "images": {
+    "server-2025": {
+      "kind": "server",
+      "edition": "Windows Server 2025 Desktop Experience",
+      "install_iso": "windows-server-2025.iso",
+      "install_index": 2,
+      "unattend": "autounattend_server.xml",
+      "firmware": "uefi",
+      "secure_boot": false,
+      "tpm": false
+    },
+    "client-11": {
+      "kind": "client",
+      "edition": "Windows 11 Pro, Enterprise or Edu",
+      "install_iso": "windows-11.iso",
+      "install_index": 1,
+      "unattend": "autounattend_win11.xml",
+      "firmware": "uefi",
+      "secure_boot": true,
+      "tpm": true
+    }
+  }
+}
