@@ -13,9 +13,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 
 BUILD_DIR = Path(__file__).resolve().parent
@@ -261,8 +264,42 @@ def _genisoimage(run, iso, source, volid, processes):
     _execute(run, cmd, timeout=TOOL_TIMEOUT, processes=processes)
 
 
+def _press_boot_key(monitor, timeout=45.0):
+    """Send the Windows CD boot prompt key through the QEMU monitor socket."""
+
+    deadline = time.monotonic() + timeout
+    while not Path(monitor).is_file() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(2)
+        while time.monotonic() < deadline:
+            try:
+                sock.connect(str(monitor))
+                break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            return
+        sock.sendall(b"system_reset\n")
+        time.sleep(1.0)
+        for _ in range(80):
+            try:
+                sock.sendall(b"sendkey spc\n")
+            except OSError:
+                break
+            time.sleep(0.15)
+    except OSError:
+        pass
+    finally:
+        if sock is not None:
+            sock.close()
+
+
 def _qemu_command(
-    name, phase, variant, *, raw, code, vars_path, tpm_sock, trigger, drives, serial_log
+    name, phase, variant, *, raw, code, vars_path, tpm_sock, trigger, drives, serial_log,
+    monitor=None,
 ):
     secure = bool(variant.get("secure_boot"))
     machine = "q35,accel=kvm,smm=on" if secure else "q35,accel=kvm"
@@ -304,6 +341,8 @@ def _qemu_command(
         "-display", "none",
         "-serial", f"file:{serial_log}",
     ]
+    if monitor is not None:
+        cmd += ["-monitor", f"unix:{monitor},server,nowait"]
     return cmd
 
 
@@ -464,12 +503,17 @@ def build_image(
             )
             tpm_started = True
         try:
+            monitor = staged / "monitor.sock"
             cmd = _qemu_command(
                 name, phase, variant,
                 raw=raw, code=code, vars_path=vars_path,
                 tpm_sock=tpm_sock, trigger=trigger, drives=drives,
-                serial_log=serial_log,
+                serial_log=serial_log, monitor=monitor,
             )
+            if run is subprocess.run:
+                threading.Thread(
+                    target=_press_boot_key, args=(monitor,), daemon=True
+                ).start()
             _execute(run, cmd, timeout=INSTALL_TIMEOUT, processes=processes)
         finally:
             if tpm_started:

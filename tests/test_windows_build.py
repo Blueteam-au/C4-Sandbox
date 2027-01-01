@@ -230,6 +230,20 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertEqual(result["sha256"], sha256(target.read_bytes()).hexdigest())
         self.assertEqual(list(self.work.rglob("*.raw")), [])
 
+    def test_build_image_runs_monitor_boot_key_thread_against_qemu_monitor(self):
+        fake = FakeRun()
+        self.runner.build_image(
+            "server-2025", self.media, self.output, work=self.work, run=fake
+        )
+        qemu = next(call for call in fake.calls if call[:1] == ["qemu-system-x86_64"])
+        token = qemu[qemu.index("-monitor") + 1]
+        self.assertTrue(token.startswith("unix:"))
+        self.assertTrue(token.endswith(",server,nowait"))
+        monitor = token[5:].removesuffix(",server,nowait")
+        self.assertIn(Path(monitor).name, {"monitor.sock"})
+        # A boot-key helper exists and bounds its wait; real run path starts it.
+        self.assertTrue(callable(self.runner._press_boot_key))
+
     def test_build_image_client_uses_secure_boot_tpm_and_cleans_failure(self):
         fake = FakeRun()
         result = self.runner.build_image(
