@@ -301,7 +301,8 @@ class CapeJob(Job):
             self.finish("failed", now)
             return
         capture = report.pop("capture", None)
-        if capture is not None and (not isinstance(capture, str) or not CAPTURE.fullmatch(capture)):
+        if capture is not None and (self.mode != "cape-submit" or not isinstance(capture, str)
+                                    or not CAPTURE.fullmatch(capture)):
             self.finish("failed", now)
             return
         if self.mode == "cape-import":

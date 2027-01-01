@@ -460,6 +460,12 @@ class ServiceTests(AioHTTPTestCase):
             imported_path = endpoint + "/" + (await imported.json())["id"]
             self.assertEqual((await (await self.client.get(imported_path, headers=ALICE)).json())["pcap"], False)
             self.assertEqual((await self.client.get(imported_path + "/pcap", headers=ALICE)).status, 404)
+            imported_job = self.service.pool.claim(monotonic(), "cape")
+            rejected = report()
+            rejected["capture"] = capture
+            imported_job.accept({"report": rejected}, monotonic())
+            self.assertEqual((imported_job.status, imported_job.findings), ("failed", None))
+            self.assertFalse(imported_job.summary(monotonic())["pcap"])
 
     async def test_server_configuration_controls_submission(self):
         endpoint = "/api/sessions"
