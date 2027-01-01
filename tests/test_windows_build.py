@@ -119,6 +119,7 @@ class WindowsBuildTests(unittest.TestCase):
         self.work = self.root / "work"
         self.work.mkdir()
         self.runner = load_runner()
+        self.runner.MIN_INSTALLED_BYTES = 1
 
         usage = mock.Mock(total=1 << 40, used=0, free=1 << 39)
         disk_patch = mock.patch.object(self.runner.shutil, "disk_usage", return_value=usage)
@@ -167,7 +168,7 @@ class WindowsBuildTests(unittest.TestCase):
         )
 
         qemu = [cmd for cmd in fake.calls if cmd[0] == "qemu-system-x86_64"]
-        self.assertGreaterEqual(len(qemu), 2, "expected install and fix phases")
+        self.assertEqual(len(qemu), 1, "expected a single install/preparation phase")
         for cmd in qemu:
             joined = " ".join(cmd)
             with self.subTest(phase=cmd[3]):
@@ -192,11 +193,13 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertIn("virtio-win.iso", joined)
         self.assertIn("payload.iso", joined)
         self.assertIn("unattend.iso", joined)
-        self.assertIn("-no-reboot", install)
+        self.assertNotIn("-no-reboot", install)
 
         converts = [cmd for cmd in fake.calls if cmd[:2] == ["qemu-img", "convert"]]
         self.assertEqual(len(converts), 1)
         self.assertEqual(converts[0][2:5], ["-O", "qcow2", "-c"])
+        checks = [cmd for cmd in fake.calls if cmd[:2] == ["qemu-img", "check"]]
+        self.assertEqual(len(checks), 1)
         self.assertEqual(result["name"], "server-2025")
         self.assertTrue(result["path"].endswith("server-2025.qcow2"))
         target = Path(result["path"])
@@ -211,7 +214,7 @@ class WindowsBuildTests(unittest.TestCase):
             "client-11", self.media, self.output, work=self.work, run=fake
         )
         qemu = [cmd for cmd in fake.calls if cmd[0] == "qemu-system-x86_64"]
-        self.assertGreaterEqual(len(qemu), 2)
+        self.assertEqual(len(qemu), 1)
         for cmd in qemu:
             joined = " ".join(cmd)
             with self.subTest(phase=cmd[3]):
@@ -229,10 +232,10 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertTrue(any("swtpm.sock" in token for cmd in swtpm for token in cmd))
         self.assertTrue(result["path"].endswith("client-11.qcow2"))
 
-        def fail_on_fix(cmd):
-            return cmd[0] == "qemu-system-x86_64" and "client-11-fix" in cmd
+        def fail_on_install(cmd):
+            return cmd[0] == "qemu-system-x86_64"
 
-        broken = FakeRun(fail_on=fail_on_fix)
+        broken = FakeRun(fail_on=fail_on_install)
         saved_output = self.root / "broken-out"
         saved_output.mkdir()
         with self.assertRaises(Exception):
@@ -268,6 +271,43 @@ class WindowsBuildTests(unittest.TestCase):
                 )
         self.assertEqual(list(self.work.rglob("*.raw")), [])
         self.assertEqual([path for path in self.work.rglob("*") if path.is_file()], [])
+
+    def test_build_image_fails_closed_without_completion_evidence(self):
+        # An under-allocated raw disk must not be converted or published.
+        self.runner.MIN_INSTALLED_BYTES = 1 << 40
+        fake = FakeRun()
+        with self.assertRaises(self.runner.BuildError):
+            self.runner.build_image(
+                "server-2025", self.media, self.output, work=self.work, run=fake
+            )
+        self.assertEqual([cmd for cmd in fake.calls if cmd[:2] == ["qemu-img", "convert"]], [])
+        self.assertEqual(list(self.output.glob("*.qcow2")), [])
+        self.assertEqual([path for path in self.work.rglob("*") if path.is_file()], [])
+
+        # A failed qemu-img check must discard the converted image.
+        self.runner.MIN_INSTALLED_BYTES = 1
+        checked = FakeRun(
+            fail_on=lambda cmd: cmd[:2] == ["qemu-img", "check"]
+        )
+        with self.assertRaises(self.runner.BuildError):
+            self.runner.build_image(
+                "server-2025", self.media, self.output, work=self.work, run=checked
+            )
+        self.assertEqual(list(self.output.glob("*.qcow2")), [])
+        self.assertEqual(list(self.output.glob("*.tmp")), [])
+        self.assertEqual([path for path in self.work.rglob("*") if path.is_file()], [])
+
+    def test_build_all_uses_supplied_manifest_for_image_selection(self):
+        manifest = json.loads(json.dumps(self.manifest))
+        manifest["images"] = {"server-2025": manifest["images"]["server-2025"]}
+        fake = FakeRun()
+        results = self.runner.build_all(
+            self.media, self.output, work=self.work, manifest=manifest, run=fake
+        )
+        self.assertEqual(set(results), {"server-2025"})
+        built = json.loads((self.output / "built.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(built), {"server-2025"})
+        self.assertFalse((self.output / "client-11.qcow2").exists())
 
     def test_windows_builder_dockerfile_has_offline_virtualisation_packages(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

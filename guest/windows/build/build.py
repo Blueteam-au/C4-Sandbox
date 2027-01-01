@@ -28,9 +28,9 @@ GIB = 1 << 30
 DISK_GIB = {"server-2025": 64, "client-11": 80}
 RAW_HEADROOM = 2 * GIB
 OUTPUT_RESERVE = 8 * GIB
+MIN_INSTALLED_BYTES = 4 * GIB
 
 INSTALL_TIMEOUT = 6 * 60 * 60
-FIX_TIMEOUT = 2 * 60 * 60
 TOOL_TIMEOUT = 300
 SWTPM_TIMEOUT = 30
 
@@ -278,7 +278,6 @@ def _qemu_command(name, phase, variant, *, raw, code, vars_path, tpm_sock, trigg
             "-device", "tpm-crb,tpmdev=tpm0",
         ]
     cmd += [
-        "-no-reboot",
         "-drive", f"file={raw},if=ide,format=raw",
     ]
     for drive in drives:
@@ -323,10 +322,27 @@ def _stage_payload(staging, paths):
     return payload, staging / "payload.iso"
 
 
-def build_image(name: str, media: Path, output: Path, *, work: Path, run=subprocess.run):
+def _verify_installed_disk(raw):
+    if not raw.is_file():
+        raise BuildError(f"raw install disk is missing: {raw}")
+    stat_result = raw.stat()
+    if stat_result.st_size <= 0:
+        raise BuildError(f"raw install disk is empty: {raw}")
+    allocated = getattr(stat_result, "st_blocks", 0) * 512
+    if allocated < MIN_INSTALLED_BYTES:
+        raise BuildError(
+            f"raw install disk has insufficient allocated data for a completed "
+            f"preparation: {allocated} bytes < {MIN_INSTALLED_BYTES}"
+        )
+
+
+def build_image(
+    name: str, media: Path, output: Path, *, work: Path, run=subprocess.run, manifest=None
+):
     """Build one Windows image and return its name, path, sha256 and size."""
 
-    manifest = load_manifest()
+    if manifest is None:
+        manifest = load_manifest()
     images = manifest.get("images", {})
     if name not in images:
         raise ValueError(f"unknown image variant: {name}")
@@ -388,55 +404,65 @@ def build_image(name: str, media: Path, output: Path, *, work: Path, run=subproc
             processes=processes,
         )
 
-        phases = (
-            ("install", (os_iso, unattend_iso, payload_iso, virtio_iso), INSTALL_TIMEOUT),
-            ("fix", (payload_iso, virtio_iso), FIX_TIMEOUT),
-        )
-        for phase, drives, timeout in phases:
-            tpm_sock = staged / "swtpm.sock"
-            pidfile = staged / "swtpm.pid"
-            tpm_started = False
-            if variant.get("tpm"):
-                tpm_state = staged / "tpm"
-                tpm_state.mkdir(exist_ok=True)
-                _execute(
-                    run,
-                    [
-                        "swtpm", "socket",
-                        "--tpmstate", f"dir={tpm_state}",
-                        "--tpm2",
-                        "--ctrl", f"type=unixio,path={tpm_sock}",
-                        "--daemon",
-                        "--pid", f"file={pidfile}",
-                    ],
-                    timeout=SWTPM_TIMEOUT,
-                    processes=processes,
-                )
-                tpm_started = True
-            try:
-                cmd = _qemu_command(
-                    name, phase, variant,
-                    raw=raw, code=code, vars_path=vars_path,
-                    tpm_sock=tpm_sock, trigger=trigger, drives=drives,
-                )
-                _execute(run, cmd, timeout=timeout, processes=processes)
-            finally:
-                if tpm_started:
-                    _stop_pidfile(pidfile)
-                    for leftover in (pidfile, tpm_sock):
-                        try:
-                            leftover.unlink()
-                        except FileNotFoundError:
-                            pass
+        # setup.ps1 installs virtio drivers (boot-start viostor/vioscsi),
+        # prepares the agent and shuts the guest down. Guest reboots during
+        # specialize/OOBE must be allowed, so QEMU uses default reboot behavior
+        # and only exits on the scripted shutdown. On failure setup.ps1 leaves
+        # the guest running so this bounded wait times out instead of
+        # publishing a partial image.
+        phase = "install"
+        drives = (os_iso, unattend_iso, payload_iso, virtio_iso)
+        tpm_sock = staged / "swtpm.sock"
+        pidfile = staged / "swtpm.pid"
+        tpm_started = False
+        if variant.get("tpm"):
+            tpm_state = staged / "tpm"
+            tpm_state.mkdir(exist_ok=True)
+            _execute(
+                run,
+                [
+                    "swtpm", "socket",
+                    "--tpmstate", f"dir={tpm_state}",
+                    "--tpm2",
+                    "--ctrl", f"type=unixio,path={tpm_sock}",
+                    "--daemon",
+                    "--pid", f"file={pidfile}",
+                ],
+                timeout=SWTPM_TIMEOUT,
+                processes=processes,
+            )
+            tpm_started = True
+        try:
+            cmd = _qemu_command(
+                name, phase, variant,
+                raw=raw, code=code, vars_path=vars_path,
+                tpm_sock=tpm_sock, trigger=trigger, drives=drives,
+            )
+            _execute(run, cmd, timeout=INSTALL_TIMEOUT, processes=processes)
+        finally:
+            if tpm_started:
+                _stop_pidfile(pidfile)
+                for leftover in (pidfile, tpm_sock):
+                    try:
+                        leftover.unlink()
+                    except FileNotFoundError:
+                        pass
 
+        _verify_installed_disk(raw)
         _execute(
             run,
             ["qemu-img", "convert", "-O", "qcow2", "-c", str(raw), str(temp_output)],
-            timeout=FIX_TIMEOUT,
+            timeout=TOOL_TIMEOUT,
             processes=processes,
         )
-        if not temp_output.is_file():
+        if not temp_output.is_file() or temp_output.stat().st_size <= 0:
             raise BuildError(f"compressed image was not produced: {temp_output}")
+        _execute(
+            run,
+            ["qemu-img", "check", str(temp_output)],
+            timeout=INSTALL_TIMEOUT,
+            processes=processes,
+        )
         final_path = output / f"{name}.qcow2"
         os.replace(temp_output, final_path)
         return {
@@ -474,7 +500,9 @@ def build_all(media: Path, output: Path, *, work: Path, manifest: dict, run=subp
     temp_manifest = output / "built.json.tmp"
     try:
         for name in images:
-            results[name] = build_image(name, media, output, work=work, run=run)
+            results[name] = build_image(
+                name, media, output, work=work, run=run, manifest=manifest
+            )
         saved = {
             name: {"sha256": result["sha256"], "size": result["size"]}
             for name, result in results.items()

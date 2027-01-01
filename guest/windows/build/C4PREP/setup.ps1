@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Continue'
 $log = 'C:\c4prep.log'
 $Src = Split-Path -Parent $MyInvocation.MyCommand.Path
 function Log([string]$m) { Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format o), $m) }
+$completed = $false
 try {
     Log 'start'
     Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA -Value 0 -Type DWord
@@ -82,8 +83,11 @@ while ((Get-Date) -lt $end) {
     & schtasks.exe /Create /TN C4Agent /TR $cmd /SC ONSTART /RU "$env:COMPUTERNAME\C4Analyst" /RP 'C4Sandbox2026' /RL HIGHEST /F *>> $log
     Log ("task exit " + $LASTEXITCODE)
     Log 'done'
+    $completed = $true
 } catch {
     Log ("FAILED " + $_.Exception.Message)
 }
-Start-Sleep -Seconds 2
-shutdown.exe /s /t 5 /f
+if ($completed) {
+    Start-Sleep -Seconds 2
+    shutdown.exe /s /t 5 /f
+}
