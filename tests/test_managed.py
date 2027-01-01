@@ -387,11 +387,71 @@ class ManagedTests(TestCase):
                 self.assertEqual(events[-1], ("cleanup",))
                 self.assertEqual((work / "vm.json").read_text(), '["from-prepare-job"]')
 
+    def test_windows_web_capture_is_retargeted_to_the_task_directory(self):
+        config = windows_managed_config()
+        with TemporaryDirectory() as temp:
+            work = Path(temp)
+            (work / "task").write_text("42")
+            (work / "sockets" / "task-42").mkdir(parents=True)
+            report = work / "storage" / "analyses" / "42" / "reports" / "report.json"
+            report.parent.mkdir(parents=True)
+            report.write_bytes(b'{"report": true}')
+            (work / "windows-guest").mkdir()
+            original = [
+                "qemu-system-x86_64",
+                "-object",
+                f"filter-dump,id=pcap,netdev=web,file={work / 'windows-guest' / 'dump.pcap'}",
+            ]
+            (work / "vm.json").write_text(json.dumps(original))
+            display = display_socket(work, "windows-guest/display")
+            seen = []
+            scheduler = SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
+
+            @asynccontextmanager
+            async def fake_process(stage, *arguments):
+                if stage == "analysis":
+                    seen.append(json.loads((work / "vm.json").read_text()))
+                yield scheduler if stage == "analysis" else None
+
+            class Session(FakeSession):
+                pass
+
+            live = SimpleNamespace(verifier="c4live-example", start=MagicMock(), stop=AsyncMock())
+            entry = deepcopy(WINDOWS_ENTRY) | {"profile": "windows-server-2025-cape",
+                                               "settings": dict(WINDOWS_SETTINGS)}
+
+            async def progress(*args):
+                pass
+
+            try:
+                with (
+                    patch("cape_managed.WORK", work),
+                    patch.dict(CAPE, config["cape"]),
+                    patch("cape_managed.prepare"),
+                    patch("cape_managed.cape_process", fake_process),
+                    patch("cape_managed.aiohttp.ClientSession", Session),
+                    patch("cape_managed.load_report", return_value={"loaded": True}),
+                    patch("cape_managed.cape_windows.start_swtpm"),
+                    patch("cape_managed.cape_windows.stop_swtpm"),
+                    patch("cape_managed.cape_windows.cleanup_work"),
+                ):
+                    asyncio.run(analyse_managed("sample.bin", b"payload", entry, progress, live))
+            finally:
+                display.close()
+
+            self.assertEqual(len(seen), 1)
+            self.assertIn(
+                f"filter-dump,id=pcap,netdev=web,file={work / 'storage' / 'analyses' / '42' / 'dump.pcap'}",
+                seen[0],
+            )
+            self.assertNotIn(f"file={work / 'windows-guest' / 'dump.pcap'}", " ".join(seen[0]))
+
     def test_windows_analyse_reads_report_before_cleanup(self):
         config = windows_managed_config()
         with TemporaryDirectory() as temp:
             work = Path(temp)
             (work / "task").write_text("42")
+            (work / "vm.json").write_text('["from-prepare-job"]')
             (work / "sockets" / "task-42").mkdir(parents=True)
             report = work / "storage" / "analyses" / "42" / "reports" / "report.json"
             report.parent.mkdir(parents=True)
@@ -448,6 +508,7 @@ class ManagedTests(TestCase):
         with TemporaryDirectory() as temp:
             work = Path(temp)
             (work / "task").write_text("42")
+            (work / "vm.json").write_text('["from-prepare-job"]')
             (work / "sockets" / "task-42").mkdir(parents=True)
             report = work / "storage" / "analyses" / "42" / "reports" / "report.json"
             report.parent.mkdir(parents=True)

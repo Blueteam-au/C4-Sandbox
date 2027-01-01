@@ -80,7 +80,8 @@ Create the preparation VM with the same devices used at analysis time:
    C:\cape\c4-agent.ps1` at boot (At startup trigger) as `C4Analyst` with
    highest privileges, using the auto-logon account credentials. The task must
    not run more than once per boot. It reads `C4SEED` (`c4.json`), configures
-   the fixed-MAC control/web adapters, applies the public `license` block
+   the fixed-MAC control/web adapters, installs the inbound Windows Firewall
+   rule allowing TCP 8000 to the CAPE agent, applies the public `license` block
    from `cape.managed.windows.license` (`/ipk` for `key`, `/skms` for `kms`,
    and `/ato` only when `activate` is true) with bounded 30-second timeouts
    and local-only generic failure logging, and starts the CAPE agent. Each
@@ -150,8 +151,9 @@ The `cape-managed` worker image includes `ovmf`, `swtpm`, `qemu-utils` and
 
 Each job boots the read-only base with a sparse per-job overlay sized from the
 image's catalog `disk_gib` (64 GiB for Server 2025, 80 GiB for Windows 11 in
-the example), plus OVMF variables and swtpm TPM state for TPM images, on the
-`cape-work` Docker volume mounted at `/work`. The worker refuses a job unless
+the example), plus OVMF variables and swtpm TPM state for TPM images, in the
+host `cape-work` directory mounted at `/work` (created by Ansible at
+`/var/lib/c4-sandbox/cape-work`). The worker refuses a job unless
 `disk_gib + 8 GiB` is free on `/work`. Budget host disk for both compressed
 base images under `/var/lib/c4-sandbox/windows/` (or the configured
 `sandbox_dir`), Docker layers, and at least one overlay; the reference
@@ -162,7 +164,9 @@ memory in the example so the largest 8 GiB guest plus overhead fits.
 The worker removes the overlay, OVMF variables, swtpm state, seed, sample,
 database, logs, reports and pcap after each Windows job and clears stale
 `/work` at startup. A worker killed hard can leave state until the replacement
-worker starts. `docker compose down -v` removes the `cape-work` volume. To
+worker starts. `docker compose down` leaves the host `cape-work` directory in
+place; clear stale contents under `/var/lib/c4-sandbox/cape-work` while stopped
+when tearing down. To
 disable Windows analysis, drain CAPE jobs, remove the Windows environments and
 `cape.managed.windows` block from the catalog, reconfigure the stack, and
 delete the staged images and `.verified.json` if they are no longer needed.

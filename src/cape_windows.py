@@ -81,6 +81,28 @@ def display_path(work=Path("/work")):
     return Path(work) / "windows-guest" / "display"
 
 
+def retarget_capture(work, task_id):
+    """Point the web adapter capture into CAPEv2's per-task analysis directory."""
+    vm = Path(work) / "vm.json"
+    command = json.loads(vm.read_bytes())
+    target = Path(work) / "storage" / "analyses" / str(task_id) / "dump.pcap"
+    changed = False
+    for index, argument in enumerate(command):
+        if not isinstance(argument, str) or not argument.startswith("filter-dump,"):
+            continue
+        parts = argument.split(",")
+        for position, part in enumerate(parts):
+            if part.startswith("file="):
+                parts[position] = f"file={target}"
+                replaced = ",".join(parts)
+                if replaced != argument:
+                    command[index] = replaced
+                    changed = True
+                break
+    if changed:
+        vm.write_text(json.dumps(command), encoding="utf-8")
+
+
 def _validate_image(image):
     firmware = image.get("firmware")
     secure_boot = bool(image.get("secure_boot"))

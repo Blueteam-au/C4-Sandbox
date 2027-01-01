@@ -151,6 +151,7 @@ async def analyse_managed(name, sample, entry, progress, live):
         await progress(task, "pending")
         digest = sha256(sample).hexdigest()
         if platform == "windows":
+            cape_windows.retarget_capture(WORK, task)
             windows = CAPE["managed"]["windows"]
             image = windows["images"][windows["profiles"][entry["profile"]]["image"]]
             if image.get("tpm"):

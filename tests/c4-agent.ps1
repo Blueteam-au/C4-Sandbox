@@ -117,6 +117,15 @@ try {
     if (-not $exhausted) { throw 'Wait-C4SeedPath must fail after bounded attempts' }
     Assert-Equal $script:seedLookups 2 'seed path bounded attempts'
 
+    if ($source -match 'Enable-NetAdapter\s+-InterfaceIndex') {
+        throw 'c4-agent.ps1 must select the adapter by interface index without Enable-NetAdapter -InterfaceIndex'
+    }
+    if ($source -notmatch 'Get-NetAdapter -ErrorAction SilentlyContinue \| Where-Object \{ \$_\.InterfaceIndex -eq \$index \}') {
+        throw 'c4-agent.ps1 must enable the adapter selected by interface index'
+    }
+    if ($source -notmatch 'advfirewall firewall add rule name="C4 CAPE Agent" dir=in action=allow protocol=TCP localport=8000 profile=any enable=yes') {
+        throw 'c4-agent.ps1 must allow inbound TCP 8000 for the CAPE agent'
+    }
     if ($source -match '(?i)\bInvoke-Expression\b|(?i)(?<![\w-])iex\b') {
         throw 'c4-agent.ps1 must not use Invoke-Expression'
     }
