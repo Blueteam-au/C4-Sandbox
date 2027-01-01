@@ -3,6 +3,7 @@ services:
     volumes:
       - ./windows:/app/windows:ro
       - ./cape-work:/work
+      - ./diagnostics:/diagnostics
       - "${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro"
     tmpfs: !override
       - "/tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777"
