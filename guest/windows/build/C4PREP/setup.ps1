@@ -123,8 +123,9 @@ while ((Get-Date) -lt $end) {
     Start-Sleep -Seconds 2
     shutdown.exe /s /t 5 /f
 } catch {
-    Log ("FAILED " + $_.Exception.Message)
-    Signal ("C4PREP_FAILED " + $_.Exception.Message)
+    $line = $_.InvocationInfo.ScriptLineNumber
+    Log ("FAILED line " + $line + " " + $_.Exception.Message)
+    Signal ("C4PREP_FAILED line " + $line + " " + $_.Exception.Message)
     Start-Sleep -Seconds 2
     shutdown.exe /s /t 5 /f
 }

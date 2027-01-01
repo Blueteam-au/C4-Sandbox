@@ -621,7 +621,10 @@ def build_image(
         _kill_processes(processes)
         for pidfile in staged.glob("swtpm.pid"):
             _stop_pidfile(pidfile)
-        shutil.rmtree(staged, ignore_errors=True)
+        if os.environ.get("C4_WINDOWS_KEEP_FAILURE") != "1" or not any(
+            path.name in ("serial.log",) for path in staged.rglob("*")
+        ):
+            shutil.rmtree(staged, ignore_errors=True)
 
 
 def build_all(media: Path, output: Path, *, work: Path, manifest: dict, run=subprocess.run):

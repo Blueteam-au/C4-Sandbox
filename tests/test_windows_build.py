@@ -396,6 +396,7 @@ class WindowsBuildTests(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, setup)
+        self.assertIn("C4PREP_FAILED line ", setup)
         self.assertNotIn("$ErrorActionPreference = 'Continue'", setup)
         self.assertNotIn("$completed = $true", setup)
         self.assertLess(setup.index("Signal 'C4PREP_SUCCESS'"), setup.index("shutdown.exe"))
