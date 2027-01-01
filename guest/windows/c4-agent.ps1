@@ -247,6 +247,12 @@ function Invoke-C4License([hashtable]$Seed, [int]$TimeoutSeconds = 30) {
 }
 
 function Start-C4Cape([string]$Root = 'C:\cape') {
+    try {
+        & netsh.exe advfirewall firewall delete rule name="C4 CAPE Agent" *> $null
+        & netsh.exe advfirewall firewall add rule name="C4 CAPE Agent" dir=in action=allow protocol=TCP localport=8000 profile=any enable=yes | Out-Null
+    } catch {
+        Write-C4Log 'C4 firewall rule failed'
+    }
     # The CAPE controller launches analyzer.py (monitor) per analysis through the
     # agent with a generated analysis.conf; verify the staged tree and start the
     # agent HTTP service on control port 8000.
