@@ -294,7 +294,7 @@ def _press_boot_key(monitor, raw, timeout=120.0):
     """Answer the Windows ISO prompts until the guest starts writing its disk."""
 
     deadline = time.monotonic() + timeout
-    while not Path(monitor).is_file() and time.monotonic() < deadline:
+    while not Path(monitor).exists() and time.monotonic() < deadline:
         time.sleep(0.2)
     sock = None
     try:
