@@ -500,6 +500,93 @@ class SnapshotStorageTests(unittest.TestCase):
             with self.assertRaises(SnapshotError):
                 verify_snapshot(self.key, root)
 
+    def test_verify_and_commit_bind_key_to_inputs(self):
+        root = self.make_root()
+        inputs = inputs_for(self.config)
+        other_inputs = inputs_for(self.config, seed="f" * 64)
+        key = snapshot_key(inputs)
+        staging = root / f"{STAGING_PREFIX}mismatch"
+        staging.mkdir()
+        (staging / "disk.qcow2").write_bytes(b"disk")
+        with self.assertRaises(SnapshotError):
+            commit_snapshot(staging, root, key, other_inputs)
+        self.assertFalse((root / key).exists())
+        with self.assertRaises(SnapshotError):
+            commit_snapshot(staging, root, key, {"bad": object()})
+        self.assertFalse((root / key).exists())
+
+        committed_key, _, _ = commit_fixture(root, self.config)
+        snapshot_dir = root / committed_key
+        manifest_path = snapshot_dir / MANIFEST
+        os.chmod(snapshot_dir, 0o700)
+        os.chmod(manifest_path, 0o600)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["inputs"] = dict(manifest["inputs"], host="tampered-host")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        os.chmod(manifest_path, 0o400)
+        os.chmod(snapshot_dir, 0o500)
+        self.assertNotEqual(snapshot_key(manifest["inputs"]), committed_key)
+        with self.assertRaises(SnapshotError):
+            verify_snapshot(committed_key, root)
+
+    def test_verify_rejects_public_modes_and_wrong_ownership(self):
+        root = self.make_root()
+        key, _, _ = commit_fixture(root, self.config)
+
+        def copy_root():
+            directory = self.make_root()
+            source = root / key
+            destination = directory / key
+            destination.mkdir(mode=0o700)
+            for current, _, files in os.walk(source):
+                relative_dir = Path(current).relative_to(source)
+                target_dir = destination / relative_dir
+                target_dir.mkdir(exist_ok=True)
+                os.chmod(target_dir, 0o700)
+                for filename in files:
+                    target = target_dir / filename
+                    target.write_bytes((Path(current) / filename).read_bytes())
+                    os.chmod(target, 0o400)
+            for current, _, _ in sorted(os.walk(destination), reverse=True):
+                os.chmod(current, 0o500)
+            return directory
+
+        with self.subTest("valid private copy"):
+            directory = copy_root()
+            self.assertEqual(verify_snapshot(key, directory), json.loads(
+                (directory / key / MANIFEST).read_text(encoding="utf-8")
+            ))
+
+        cases = [
+            ("snapshot dir group readable", lambda current: os.chmod(current / key, 0o550)),
+            ("snapshot dir world readable", lambda current: os.chmod(current / key, 0o505)),
+            ("snapshot dir owner writable", lambda current: os.chmod(current / key, 0o700)),
+            ("nested dir group readable", lambda current: os.chmod(current / key / "tpm", 0o550)),
+            ("nested dir world readable", lambda current: os.chmod(current / key / "tpm", 0o505)),
+            ("file group readable", lambda current: os.chmod(current / key / "disk.qcow2", 0o440)),
+            ("file world readable", lambda current: os.chmod(current / key / "disk.qcow2", 0o404)),
+            ("file writable", lambda current: os.chmod(current / key / "disk.qcow2", 0o600)),
+            ("manifest group readable", lambda current: os.chmod(current / key / MANIFEST, 0o440)),
+            ("manifest world readable", lambda current: os.chmod(current / key / MANIFEST, 0o404)),
+            ("manifest writable", lambda current: os.chmod(current / key / MANIFEST, 0o600)),
+            ("root group readable", lambda current: os.chmod(current, 0o750)),
+            ("root world readable", lambda current: os.chmod(current, 0o705)),
+            ("root not owner-only", lambda current: os.chmod(current, 0o710)),
+        ]
+        for name, mutate in cases:
+            with self.subTest(name):
+                directory = copy_root()
+                mutate(directory)
+                with self.assertRaises(SnapshotError):
+                    verify_snapshot(key, directory)
+
+        with self.subTest("wrong owner"):
+            directory = copy_root()
+            with patch("cape_snapshots.os.geteuid", return_value=os.geteuid() + 1):
+                with self.assertRaises(SnapshotError):
+                    verify_snapshot(key, directory)
+                self.assertFalse(usable_snapshot_root(directory))
+
     def test_snapshot_staging_commit_is_atomic_and_cleanup_removes_orphans(self):
         root = self.make_root()
         key, inputs, _ = commit_fixture(root, self.config)
@@ -568,6 +655,15 @@ class SnapshotStorageTests(unittest.TestCase):
         link = Path(self.temp.name) / "vms-link"
         link.symlink_to(self.root, target_is_directory=True)
         self.assertFalse(usable_snapshot_root(link))
+
+        for mode in (0o750, 0o705, 0o770, 0o777, 0o755):
+            with self.subTest(mode=oct(mode)):
+                public = self.make_root()
+                os.chmod(public, mode)
+                self.addCleanup(os.chmod, public, 0o700)
+                self.assertFalse(usable_snapshot_root(public))
+        with patch("cape_snapshots.os.geteuid", return_value=os.geteuid() + 1):
+            self.assertFalse(usable_snapshot_root(self.root))
 
         threshold = (4096 + SNAPSHOT_MARGIN_MIB) * 1024**2
         with patch(
@@ -647,11 +743,24 @@ class SnapshotStorageTests(unittest.TestCase):
                 self.assertEqual(cape_snapshots.main(["verify", "--hashes"]), 1)
             self.assertIn(stale_ovmf, stderr.getvalue())
 
+            # A snapshot whose manifest inputs no longer match its key is pruned.
+            tampered = build(seed="f" * 64)
+            tampered_dir = root / tampered
+            os.chmod(tampered_dir, 0o700)
+            os.chmod(tampered_dir / MANIFEST, 0o600)
+            tampered_manifest = json.loads((tampered_dir / MANIFEST).read_text(encoding="utf-8"))
+            tampered_manifest["inputs"]["host"] = "tampered-host"
+            (tampered_dir / MANIFEST).write_text(
+                json.dumps(tampered_manifest), encoding="utf-8"
+            )
+            os.chmod(tampered_dir / MANIFEST, 0o400)
+            os.chmod(tampered_dir, 0o500)
+
             stdout, stderr = StringIO(), StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 self.assertEqual(cape_snapshots.main(["prune"]), 0)
             self.assertTrue((root / current).is_dir())
-            for stale in (stale_revision, stale_host, stale_tools, stale_ovmf):
+            for stale in (stale_revision, stale_host, stale_tools, stale_ovmf, tampered):
                 self.assertFalse((root / stale).exists())
             # Prune is limited to snapshots and leaves staging to cleanup_staging.
             self.assertTrue(stray_staging.is_dir())

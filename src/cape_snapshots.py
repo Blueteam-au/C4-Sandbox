@@ -46,6 +46,35 @@ def _require_key(key):
     return key
 
 
+def _require_owner(info, label):
+    if info.st_uid != os.geteuid():
+        raise SnapshotError(f"{label} is not owned by the snapshot worker.")
+
+
+def _require_private_root(info, label="Snapshot root"):
+    if not stat.S_ISDIR(info.st_mode):
+        raise SnapshotError(f"{label} must be a real directory.")
+    _require_owner(info, label)
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        raise SnapshotError(f"{label} must be private with mode 0700.")
+
+
+def _require_private_directory(info, label):
+    if not stat.S_ISDIR(info.st_mode):
+        raise SnapshotError(f"{label} must be a real directory.")
+    _require_owner(info, label)
+    if stat.S_IMODE(info.st_mode) != 0o500:
+        raise SnapshotError(f"{label} must be read-only with mode 0500.")
+
+
+def _require_private_file(info, label):
+    if not stat.S_ISREG(info.st_mode):
+        raise SnapshotError(f"{label} must be a regular file.")
+    _require_owner(info, label)
+    if stat.S_IMODE(info.st_mode) != 0o400:
+        raise SnapshotError(f"{label} must be read-only with mode 0400.")
+
+
 def _sha256_file(path, label, *, safe=False):
     flags = os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) if safe else 0)
     try:
@@ -309,6 +338,8 @@ def commit_snapshot(staging, root, key, inputs):
     _require_key(key)
     if not isinstance(inputs, dict):
         raise SnapshotError("Invalid snapshot inputs.")
+    if snapshot_key(inputs) != key:
+        raise SnapshotError("Snapshot key does not match the snapshot inputs.")
     try:
         staging_info = os.lstat(staging)
     except OSError as error:
@@ -319,8 +350,7 @@ def commit_snapshot(staging, root, key, inputs):
         root_info = os.lstat(root)
     except OSError as error:
         raise SnapshotError("Snapshot root is missing.") from error
-    if not stat.S_ISDIR(root_info.st_mode):
-        raise SnapshotError("Snapshot root must be a real directory.")
+    _require_private_root(root_info)
     final = snapshot_path(key, root)
     if final.exists() or final.is_symlink():
         raise SnapshotError("Snapshot already exists.")
@@ -384,16 +414,11 @@ def _read_manifest(path):
         info = os.lstat(path)
     except OSError as error:
         raise SnapshotError("Snapshot manifest is missing.") from error
-    if not stat.S_ISREG(info.st_mode):
-        raise SnapshotError("Snapshot manifest must be a regular file.")
-    if info.st_mode & 0o222:
-        raise SnapshotError("Snapshot manifest must not be writable.")
+    _require_private_file(info, "Snapshot manifest")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         with os.fdopen(os.open(path, flags), "r", encoding="utf-8") as stream:
-            current = os.fstat(stream.fileno())
-            if not stat.S_ISREG(current.st_mode) or current.st_mode & 0o222:
-                raise SnapshotError("Snapshot manifest must be a regular non-writable file.")
+            _require_private_file(os.fstat(stream.fileno()), "Snapshot manifest")
             return json.load(stream, object_pairs_hook=unique_fields)
     except SnapshotError:
         raise
@@ -417,8 +442,7 @@ def verify_snapshot(key, root=None, *, verify_hashes=False):
         root_info = os.lstat(root)
     except OSError as error:
         raise SnapshotError("Snapshot root is missing.") from error
-    if not stat.S_ISDIR(root_info.st_mode):
-        raise SnapshotError("Snapshot root must be a real directory.")
+    _require_private_root(root_info)
     final = snapshot_path(key, root)
     try:
         snapshot_info = os.lstat(final)
@@ -436,6 +460,8 @@ def verify_snapshot(key, root=None, *, verify_hashes=False):
         raise SnapshotError("Snapshot manifest key does not match.")
     if not isinstance(manifest["inputs"], dict) or not isinstance(manifest["files"], dict):
         raise SnapshotError("Invalid snapshot manifest.")
+    if snapshot_key(manifest["inputs"]) != key:
+        raise SnapshotError("Snapshot manifest inputs do not match the snapshot key.")
 
     expected = manifest["files"]
     for relative, entry in expected.items():
@@ -452,10 +478,7 @@ def verify_snapshot(key, root=None, *, verify_hashes=False):
 
     def walk(directory, prefix):
         info = os.lstat(directory)
-        if not stat.S_ISDIR(info.st_mode):
-            raise SnapshotError("Snapshot directory must be a real directory.")
-        if info.st_mode & 0o222:
-            raise SnapshotError("Snapshot directory must not be writable.")
+        _require_private_directory(info, "Snapshot directory")
         try:
             children = sorted(Path(directory).iterdir(), key=lambda item: item.name)
         except OSError as error:
@@ -471,8 +494,7 @@ def verify_snapshot(key, root=None, *, verify_hashes=False):
             elif stat.S_ISREG(child_info.st_mode):
                 if relative == MANIFEST:
                     continue
-                if child_info.st_mode & 0o222:
-                    raise SnapshotError(f"Snapshot file {relative} must not be writable.")
+                _require_private_file(child_info, f"Snapshot file {relative}")
                 if relative not in expected:
                     raise SnapshotError(f"Unexpected snapshot file {relative}.")
                 actual[relative] = (child, child_info)
@@ -549,9 +571,9 @@ def usable_snapshot_root(root=None):
         info = os.lstat(root)
     except OSError:
         return False
-    if not stat.S_ISDIR(info.st_mode):
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
         return False
-    if not info.st_mode & 0o200 or not info.st_mode & 0o100:
+    if stat.S_IMODE(info.st_mode) != 0o700:
         return False
     return os.access(root, os.W_OK | os.X_OK)
 
