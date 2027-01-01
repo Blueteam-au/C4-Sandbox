@@ -5,8 +5,10 @@ from pathlib import Path
 import stat
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from windows_images import MANIFEST, verify_images, write_manifest
+import windows_images
+from windows_images import MANIFEST, apply_hashes, verify_images, write_manifest
 
 
 def windows_config(files):
@@ -147,3 +149,94 @@ class WindowsImageTests(unittest.TestCase):
             config["cape"]["managed"]["windows"]["images"]["server-2025"]["path"] = bad
             with self.subTest(bad), self.assertRaises(ValueError):
                 write_manifest(config, self.root, "rev1")
+
+    def test_apply_hashes_replaces_runtime_catalog_hashes_and_rejects_mismatch(self):
+        original = json.loads(json.dumps(self.config))
+        new_hashes = {
+            "server-2025": sha256(b"rebuilt server").hexdigest(),
+            "client-11": sha256(b"rebuilt client").hexdigest(),
+        }
+        built = {
+            name: {"sha256": digest, "size": 12345}
+            for name, digest in new_hashes.items()
+        }
+        updated = apply_hashes(self.config, built)
+        self.assertIsNot(updated, self.config)
+        self.assertEqual(self.config, original)
+        images = updated["cape"]["managed"]["windows"]["images"]
+        for name, digest in new_hashes.items():
+            self.assertEqual(images[name]["sha256"], digest)
+            # Other image fields are preserved from the catalog.
+            self.assertEqual(
+                {key: value for key, value in images[name].items() if key != "sha256"},
+                {key: value for key, value in original["cape"]["managed"]["windows"]["images"][name].items()
+                 if key != "sha256"},
+            )
+            self.assertEqual(self.config["cape"]["managed"]["windows"]["images"][name]["sha256"],
+                             original["cape"]["managed"]["windows"]["images"][name]["sha256"])
+
+        bad_cases = [
+            ("missing image", {"server-2025": {"sha256": new_hashes["server-2025"]}}),
+            ("extra image", built | {"extra": {"sha256": "0" * 64}}),
+            ("short hash", built | {"server-2025": {"sha256": "a" * 63}}),
+            ("uppercase hash", built | {"server-2025": {"sha256": "A" * 64}}),
+            ("non-hex hash", built | {"server-2025": {"sha256": "g" * 64}}),
+            ("missing hash", built | {"server-2025": {"size": 1}}),
+            ("not an object", ["server-2025"]),
+            ("entry not an object", built | {"server-2025": new_hashes["server-2025"]}),
+        ]
+        for name, candidate in bad_cases:
+            with self.subTest(name), self.assertRaises(ValueError):
+                apply_hashes(self.config, candidate)
+
+    def test_apply_hashes_cli_writes_catalog_atomically(self):
+        new_hashes = {
+            "server-2025": sha256(b"cli server").hexdigest(),
+            "client-11": sha256(b"cli client").hexdigest(),
+        }
+        built_path = Path(self.temp.name) / "built.json"
+        built_path.write_text(
+            json.dumps({name: {"sha256": digest, "size": 1} for name, digest in new_hashes.items()}),
+            encoding="utf-8",
+        )
+        catalog_path = Path(self.temp.name) / "environments.json"
+        catalog_path.write_text(json.dumps(self.config, indent=2) + "\n", encoding="utf-8")
+        os.chmod(catalog_path, 0o640)
+
+        self.assertEqual(
+            windows_images.main(["--apply-hashes", str(built_path), str(catalog_path)]),
+            0,
+        )
+        saved = json.loads(catalog_path.read_text(encoding="utf-8"))
+        for name, digest in new_hashes.items():
+            self.assertEqual(saved["cape"]["managed"]["windows"]["images"][name]["sha256"], digest)
+        self.assertEqual(stat.S_IMODE(catalog_path.stat().st_mode), 0o640)
+        self.assertEqual(
+            [path.name for path in Path(self.temp.name).iterdir() if path.name.startswith(".")],
+            [],
+        )
+
+        # Invalid input reports failure and leaves the existing catalog untouched.
+        before = catalog_path.read_bytes()
+        built_path.write_text(json.dumps({"server-2025": {"sha256": "0" * 64}}), encoding="utf-8")
+        self.assertEqual(
+            windows_images.main(["--apply-hashes", str(built_path), str(catalog_path)]),
+            1,
+        )
+        self.assertEqual(catalog_path.read_bytes(), before)
+
+        # A rename failure removes the temporary file and preserves the catalog.
+        built_path.write_text(
+            json.dumps({name: {"sha256": digest, "size": 1} for name, digest in new_hashes.items()}),
+            encoding="utf-8",
+        )
+        with patch("windows_images.os.replace", side_effect=OSError("rename failed")):
+            self.assertEqual(
+                windows_images.main(["--apply-hashes", str(built_path), str(catalog_path)]),
+                1,
+            )
+        self.assertEqual(catalog_path.read_bytes(), before)
+        self.assertEqual(
+            [path.name for path in Path(self.temp.name).iterdir() if path.name.startswith(".")],
+            [],
+        )

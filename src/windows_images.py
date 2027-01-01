@@ -1,11 +1,13 @@
 """Stage and verify local CAPE Windows analysis images without trusting paths."""
 
+import copy
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
 
 from catalog import unique_fields
@@ -13,6 +15,7 @@ from catalog import unique_fields
 
 MANIFEST = ".verified.json"
 PATH_PATTERN = re.compile(r"/app/windows/([a-z0-9][a-z0-9._-]{0,63})\.qcow2")
+SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 BLOCK = 1024 * 1024
 
 
@@ -137,3 +140,83 @@ def verify_images(config, root, revision):
         file_info = _require_safe_file(file_path, f"Windows image {name}")
         if file_info.st_size != entry["size"]:
             raise ValueError(f"Windows image {name} size does not match the manifest.")
+
+
+def apply_hashes(config, built):
+    """Return a deep copy of the catalog with runtime-built Windows image hashes."""
+    images = _images(config)
+    if not isinstance(built, dict):
+        raise ValueError("Built Windows image hashes are invalid.")
+    if set(built) != set(images):
+        raise ValueError("Built Windows images do not match the configured images.")
+    for name in images:
+        entry = built[name]
+        if not isinstance(entry, dict):
+            raise ValueError(f"Invalid built entry for Windows image {name}.")
+        digest = entry.get("sha256")
+        if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
+            raise ValueError(f"Invalid built SHA-256 for Windows image {name}.")
+        if "size" in entry:
+            size = entry["size"]
+            if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+                raise ValueError(f"Invalid built size for Windows image {name}.")
+    updated = copy.deepcopy(config)
+    target_images = _images(updated)
+    for name in images:
+        if not isinstance(target_images[name], dict):
+            raise ValueError(f"Invalid Windows image {name}.")
+        target_images[name]["sha256"] = built[name]["sha256"]
+    return updated
+
+
+def _write_catalog(path, catalog):
+    path = Path(path)
+    payload = (json.dumps(catalog, indent=2) + "\n").encode()
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        mode = 0o644
+    fd, temporary = tempfile.mkstemp(prefix=".runtime-catalog-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv=None):
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Maintain staged Windows image metadata.")
+    parser.add_argument(
+        "--apply-hashes",
+        nargs=2,
+        metavar=("BUILT", "CATALOG"),
+        required=True,
+        help="Apply runtime-built image hashes to the catalog atomically.",
+    )
+    args = parser.parse_args(argv)
+    built_path, catalog_path = args.apply_hashes
+    try:
+        with open(built_path, encoding="utf-8") as stream:
+            built = json.load(stream, object_pairs_hook=unique_fields)
+        with open(catalog_path, encoding="utf-8") as stream:
+            catalog = json.load(stream, object_pairs_hook=unique_fields)
+        updated = apply_hashes(catalog, built)
+        _write_catalog(catalog_path, updated)
+    except (OSError, ValueError) as error:
+        print(f"windows_images: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
