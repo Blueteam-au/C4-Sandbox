@@ -284,12 +284,18 @@ def _press_boot_key(monitor, timeout=45.0):
             return
         sock.sendall(b"system_reset\n")
         time.sleep(1.0)
-        for _ in range(150):
+        for _ in range(100):
             try:
                 sock.sendall(b"sendkey spc\n")
             except OSError:
                 break
             time.sleep(0.2)
+        for _ in range(60):
+            try:
+                sock.sendall(b"sendkey ret\n")
+            except OSError:
+                break
+            time.sleep(0.5)
     except OSError:
         pass
     finally:
