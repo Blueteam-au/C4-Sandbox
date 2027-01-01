@@ -126,7 +126,7 @@ class ManagedTests(TestCase):
         for module in (
             "catalog.py", "environments.py", "cape_report.py", "cape_live.py", "cape_worker.py",
             "egress.py", "cape_managed.py", "cape_network.py", "cape_windows.py", "windows_images.py",
-            "worker.py",
+            "cape_qmp.py", "cape_snapshots.py", "worker.py",
         ):
             with self.subTest(module=module):
                 self.assertRegex(match.group(1), rf"src/{re.escape(module)}\b")
