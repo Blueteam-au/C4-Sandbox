@@ -14,8 +14,10 @@ import signal
 
 import aiohttp
 
+import cape_snapshots
 import cape_windows
 from cape_report import ReportError, load_report
+from cape_snapshots import SnapshotError
 from catalog import Settings, SETTING_KEYS
 from environments import CAPE, CONFIG, LIMITS, PROFILES, cape_task_fields
 from worker import command
@@ -217,20 +219,44 @@ async def analyse_managed(name, sample, entry, progress, live):
         socket = WORK / "sockets" / f"task-{task}" / "stream.sock"
         display = cape_windows.display_path(WORK) if platform == "windows" else WORK / "display"
         try:
-            async with cape_process("analysis", "cuckoo.py", "-m", "1") as scheduler:
-                while scheduler.returncode is None and not display.is_socket():
-                    await asyncio.sleep(0.1)
-                await progress(task, "running")
-                for _ in range(50):
-                    if socket.is_socket() or scheduler.returncode is not None:
-                        break
-                    await asyncio.sleep(0.1)
-                async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket))) as client:
-                    try:
-                        live.start(client, "http://cape/apiv2", task, entry["machine"], digest)
-                        await scheduler.wait()
-                    finally:
-                        await live.stop()
+            restore_confirmed = False
+            snapshot_failed = False
+            try:
+                async with cape_process("analysis", "cuckoo.py", "-m", "1") as scheduler:
+                    while scheduler.returncode is None and not display.is_socket():
+                        await asyncio.sleep(0.1)
+                    if snapshot is not None and not display.is_socket():
+                        snapshot_failed = True
+                        raise ReportError(
+                            "Windows snapshot restore failed before the guest display started."
+                        )
+                    await progress(task, "running")
+                    for _ in range(50):
+                        if socket.is_socket() or scheduler.returncode is not None:
+                            break
+                        await asyncio.sleep(0.1)
+                    if snapshot is not None and (
+                        not socket.is_socket() or scheduler.returncode not in (None, 0)
+                    ):
+                        snapshot_failed = True
+                        raise ReportError(
+                            "Windows snapshot restore failed before the live bridge started."
+                        )
+                    restore_confirmed = True
+                    async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket))) as client:
+                        try:
+                            live.start(client, "http://cape/apiv2", task, entry["machine"], digest)
+                            await scheduler.wait()
+                        finally:
+                            await live.stop()
+            except (ReportError, OSError) as error:
+                if snapshot is not None and snapshot_failed and not restore_confirmed:
+                    with suppress(SnapshotError):
+                        cape_snapshots.invalidate_snapshot(snapshot, cape_snapshots.SNAPSHOT_ROOT)
+                    raise SnapshotError(
+                        "Windows snapshot restore failed; the snapshot was invalidated."
+                    ) from error
+                raise
             capture = retain_capture(task, digest)
             await progress(task, "completed")
             async with cape_process("guest verification", "c4_submit.py", str(task)):

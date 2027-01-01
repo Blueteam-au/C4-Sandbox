@@ -211,7 +211,15 @@ class WindowsBuildTests(unittest.TestCase):
         self.assertEqual(converts[0][2:5], ["-O", "qcow2", "-c"])
         convert_index = fake.calls.index(converts[0])
         self.assertEqual(fake.timeouts[convert_index], self.runner.CONVERT_TIMEOUT)
-        self.assertGreaterEqual(fake.timeouts[convert_index], 3600)
+        self.assertEqual(self.runner.CONVERT_TIMEOUT, 45 * 60)
+        self.assertEqual(self.runner.INSTALL_TIMEOUT, 90 * 60)
+        self.assertLessEqual(self.runner.INSTALL_TIMEOUT, 2 * 60 * 60)
+        self.assertLessEqual(self.runner.CONVERT_TIMEOUT, 45 * 60)
+        # Both sequential image builds fit inside a 6-hour CI job budget.
+        self.assertLessEqual(
+            2 * (self.runner.INSTALL_TIMEOUT + self.runner.CONVERT_TIMEOUT + self.runner.CHECK_TIMEOUT),
+            6 * 60 * 60,
+        )
         checks = [cmd for cmd in fake.calls if cmd[:2] == ["qemu-img", "check"]]
         self.assertEqual(len(checks), 1)
         self.assertEqual(result["name"], "server-2025")

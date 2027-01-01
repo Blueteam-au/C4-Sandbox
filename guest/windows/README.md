@@ -218,17 +218,18 @@ images remain root-owned read-only under `/var/lib/c4-sandbox/windows/`.
 Before the task is submitted the job reports `preparing` and the broker extends
 its deadline for the one-time build; the build is bounded by the profile
 `boot_timeout`. Snapshots are keyed by catalog revision, image entry, host
-CPU/kernel, QEMU/OVMF/swtpm versions, seed digest and hardware/network
+CPU/kernel/KVM, QEMU/OVMF/swtpm versions, seed digest and hardware/network
 settings, so rebuilding or restaging an image invalidates old snapshots. If
-`/vms` is missing, not a worker-owned `0700` directory, unwritable or below
-`memory_mib + 8 GiB` free space, the job uses the cold-boot fallback for that
-run. Build errors fail before submission; restore errors invalidate that key
-and let the next run rebuild.
+`/vms` is missing, not a worker-owned `0700` directory, unwritable (including
+a read-only mount) or below `memory_mib + 8 GiB` free space, the job logs a
+generic fallback line and uses the cold boot for that run. Build errors fail
+before submission; restore errors and mismatched snapshot inputs invalidate
+that key and let the next run rebuild.
 
-`TPM_SNAPSHOTS_ENABLED = True` in `src/cape_snapshots.py` enables snapshots for
-Windows 11 TPM images; if cross-process TPM restore is not deterministic, set
-it to `False` so Windows 11 uses cold boot while Server 2025 snapshots
-continue. Worker startup removes orphan `/vms/.build-*` staging directories
+`TPM_SNAPSHOTS_ENABLED = False` is the default in `src/cape_snapshots.py`
+until live Windows 11 TPM/Secure Boot restore validation passes, so Windows 11
+uses cold boot while Server 2025 snapshots continue. Flip it to `True` only
+after that validation proves deterministic cross-process TPM restore. Worker startup removes orphan `/vms/.build-*` staging directories
 and keeps committed keys. Use `src/cape_snapshots.py list`, `verify --hashes`,
 `remove <key>` and `prune` for maintenance. On teardown remove
 `/var/lib/c4-sandbox/cape-vms` contents (or standalone `cape-vms/`) while

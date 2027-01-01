@@ -713,6 +713,7 @@ class ManagedTests(TestCase):
             report.parent.mkdir(parents=True)
             report.write_bytes(b'{"report": true}')
             display = display_socket(work, "windows-guest/display")
+            bridge = display_socket(work, "sockets/task-42/stream.sock")
             events = []
             seen = {}
             scheduler = SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
@@ -767,6 +768,7 @@ class ManagedTests(TestCase):
                     )
             finally:
                 display.close()
+                bridge.close()
 
         self.assertEqual(result, {"loaded": True})
         self.assertEqual(seen["ensure_settings"]["network"], "web")
@@ -856,6 +858,65 @@ class ManagedTests(TestCase):
         prepare.assert_not_called()
         self.assertEqual(events, [])
         cleanup.assert_called_once_with()
+
+    def test_windows_snapshot_restore_failure_invalidates_key(self):
+        config = windows_managed_config()
+        entry = deepcopy(WINDOWS_ENTRY) | {
+            "profile": "windows-server-2025-cape",
+            "settings": dict(WINDOWS_SETTINGS),
+        }
+        key = "b" * 64
+
+        for case, scheduler, make_display in (
+            ("scheduler exits before display", SimpleNamespace(
+                returncode=1, wait=AsyncMock(side_effect=ReportError("scheduler failed")),
+            ), False),
+            ("bridge socket never appears", SimpleNamespace(
+                returncode=None, wait=AsyncMock(return_value=0),
+            ), True),
+        ):
+            with self.subTest(case=case), TemporaryDirectory() as temp:
+                work = Path(temp)
+                (work / "task").write_text("42")
+                (work / "sockets" / "task-42").mkdir(parents=True)
+                (work / "vm.json").write_text('["from-prepare-job"]')
+                display = display_socket(work, "windows-guest/display") if make_display else None
+                events = []
+
+                @asynccontextmanager
+                async def fake_process(stage, *arguments):
+                    events.append(("stage", stage))
+                    yield scheduler if stage == "analysis" else None
+
+                live = SimpleNamespace(verifier="c4live-example", start=MagicMock(), stop=AsyncMock())
+
+                async def progress(task, phase):
+                    events.append(("progress", task, phase))
+
+                try:
+                    with (
+                        patch("cape_managed.WORK", work),
+                        patch.dict(CAPE, config["cape"]),
+                        patch("cape_managed.PROFILES", windows_profiles()),
+                        patch("cape_managed.cape_windows.ensure_snapshot",
+                              AsyncMock(return_value=key)),
+                        patch("cape_managed.prepare"),
+                        patch("cape_managed.cape_process", fake_process),
+                        patch("cape_managed.asyncio.sleep", AsyncMock()),
+                        patch("cape_managed.cape_snapshots.invalidate_snapshot") as invalidate,
+                        patch("cape_managed.cape_windows.cleanup_work") as cleanup,
+                    ):
+                        with self.assertRaisesRegex(SnapshotError, "restore failed"):
+                            asyncio.run(
+                                analyse_managed("sample.bin", b"payload", entry, progress, live)
+                            )
+                finally:
+                    if display is not None:
+                        display.close()
+
+                invalidate.assert_called_once_with(key, cape_snapshots.SNAPSHOT_ROOT)
+                cleanup.assert_called_once_with()
+                self.assertNotIn(("progress", 42, "completed"), events)
 
     def test_cancellation_during_snapshot_preparation_cleans_work(self):
         config = windows_managed_config()

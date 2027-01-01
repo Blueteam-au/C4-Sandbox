@@ -30,8 +30,12 @@ RAW_HEADROOM = 2 * GIB
 OUTPUT_RESERVE = 8 * GIB
 MIN_INSTALLED_BYTES = 4 * GIB
 
-INSTALL_TIMEOUT = 6 * 60 * 60
-CONVERT_TIMEOUT = 2 * 60 * 60
+# Staged budgets fit both sequential image builds inside the 6-hour (360 min)
+# GitHub Actions job limit: 2 * (90 min install + 45 min convert + 15 min check)
+# = 300 min, leaving time for builder setup, validation and the rest of configure.
+INSTALL_TIMEOUT = 90 * 60
+CONVERT_TIMEOUT = 45 * 60
+CHECK_TIMEOUT = 15 * 60
 TOOL_TIMEOUT = 300
 SWTPM_TIMEOUT = 30
 
@@ -489,7 +493,7 @@ def build_image(
         _execute(
             run,
             ["qemu-img", "check", str(temp_output)],
-            timeout=INSTALL_TIMEOUT,
+            timeout=CHECK_TIMEOUT,
             processes=processes,
         )
         final_path = output / f"{name}.qcow2"

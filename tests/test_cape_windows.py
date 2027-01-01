@@ -1,6 +1,8 @@
 import asyncio
+from contextlib import redirect_stderr
 from copy import deepcopy
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -684,6 +686,7 @@ class CapeWindowsTests(unittest.TestCase):
         with (
             patch("cape_windows.snapshot_inputs") as snapshot_inputs,
             patch("cape_windows.build_snapshot") as build,
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
         ):
             self.assertIsNone(asyncio.run(ensure_snapshot(
                 entry, settings, config=self.config, profiles=self.profiles,
@@ -698,6 +701,7 @@ class CapeWindowsTests(unittest.TestCase):
         with (
             patch("cape_windows.snapshot_inputs") as snapshot_inputs,
             patch("cape_windows.build_snapshot") as build,
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
         ):
             self.assertIsNone(asyncio.run(ensure_snapshot(
                 entry, settings, config=self.config, profiles=self.profiles,
@@ -711,6 +715,7 @@ class CapeWindowsTests(unittest.TestCase):
             patch("cape_windows.snapshot_inputs") as snapshot_inputs,
             patch("cape_windows.build_snapshot") as build,
             patch("cape_windows.check_snapshot_space", return_value=False),
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
         ):
             self.assertIsNone(asyncio.run(ensure_snapshot(
                 entry, settings, config=self.config, profiles=self.profiles,
@@ -731,6 +736,75 @@ class CapeWindowsTests(unittest.TestCase):
             )))
             snapshot_inputs.assert_not_called()
             build.assert_not_called()
+
+    def test_ensure_snapshot_logs_generic_reason_for_cold_boot_fallback(self):
+        settings = web_settings()
+        entry = synthetic_entry()
+        missing = self.base / "missing-vms"
+        store = self.base / "vms"
+        store.mkdir()
+        store.chmod(0o700)
+
+        cases = []
+        with (
+            patch("cape_windows.snapshot_inputs") as snapshot_inputs,
+            patch("cape_windows.build_snapshot") as build,
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", False),
+        ):
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                result = asyncio.run(ensure_snapshot(
+                    entry, settings, config=self.config, profiles=self.profiles,
+                    root=self.root, work=self.base / "work", snapshots_root=store,
+                ))
+            self.assertIsNone(result)
+            cases.append(("TPM snapshots disabled", stderr.getvalue()))
+            snapshot_inputs.assert_not_called()
+            build.assert_not_called()
+
+        with (
+            patch("cape_windows.snapshot_inputs") as snapshot_inputs,
+            patch("cape_windows.build_snapshot") as build,
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
+        ):
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                result = asyncio.run(ensure_snapshot(
+                    entry, settings, config=self.config, profiles=self.profiles,
+                    root=self.root, work=self.base / "work", snapshots_root=missing,
+                ))
+            self.assertIsNone(result)
+            cases.append(("snapshot store unavailable", stderr.getvalue()))
+            snapshot_inputs.assert_not_called()
+            build.assert_not_called()
+
+        with (
+            patch("cape_windows.snapshot_inputs") as snapshot_inputs,
+            patch("cape_windows.build_snapshot") as build,
+            patch("cape_windows.check_snapshot_space", return_value=False),
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
+        ):
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                result = asyncio.run(ensure_snapshot(
+                    entry, settings, config=self.config, profiles=self.profiles,
+                    root=self.root, work=self.base / "work", snapshots_root=store,
+                ))
+            self.assertIsNone(result)
+            cases.append(("insufficient snapshot space", stderr.getvalue()))
+            snapshot_inputs.assert_not_called()
+            build.assert_not_called()
+
+        for reason, output in cases:
+            with self.subTest(reason=reason):
+                lines = output.strip().splitlines()
+                self.assertEqual(len(lines), 1)
+                self.assertIn("Windows snapshot fallback", lines[0])
+                self.assertIn(reason, lines[0])
+                self.assertIn("cold boot", lines[0])
+                self.assertNotIn(str(self.base), lines[0])
+                self.assertNotIn("AAAAA", lines[0])
+                self.assertNotIn("/vms", lines[0])
 
     def test_ensure_snapshot_reports_preparing_and_builds_without_sample(self):
         snapshots_root = self.base / "vms"
@@ -764,6 +838,7 @@ class CapeWindowsTests(unittest.TestCase):
         with (
             patch("cape_windows.snapshot_inputs", return_value=inputs),
             patch("cape_windows.check_snapshot_space", return_value=True),
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
             patch("cape_windows.build_snapshot", side_effect=fake_build) as build,
         ):
             result = asyncio.run(ensure_snapshot(
@@ -790,6 +865,7 @@ class CapeWindowsTests(unittest.TestCase):
         with (
             patch("cape_windows.snapshot_inputs", return_value=inputs),
             patch("cape_windows.check_snapshot_space", return_value=True),
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
             patch("cape_windows.build_snapshot") as build,
         ):
             again = asyncio.run(ensure_snapshot(
@@ -878,6 +954,7 @@ class CapeWindowsTests(unittest.TestCase):
             patch("cape_windows.QMP", FakeQMP),
             patch("cape_windows.snapshot_inputs", return_value=inputs),
             patch("cape_windows.check_snapshot_space", return_value=True),
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
         ):
             result = asyncio.run(build_snapshot(
                 synthetic_entry(), web_settings(), config=self.config, profiles=self.profiles,
@@ -989,6 +1066,7 @@ class CapeWindowsTests(unittest.TestCase):
                 patch("cape_windows.wait_guest_ready", side_effect=hang),
                 patch("cape_windows.snapshot_inputs", return_value=inputs),
                 patch("cape_windows.check_snapshot_space", return_value=True),
+                patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
                 patch.object(cape_windows, "PROCESS_STOP_TIMEOUT", 0.05),
             ):
                 task = asyncio.create_task(build_snapshot(
@@ -1149,7 +1227,8 @@ class CapeWindowsTests(unittest.TestCase):
                     snapshot=key, snapshots_root=snapshots_root,
                 )
         run.assert_not_called()
-        self.assertTrue((snapshot_path(key, snapshots_root) / "state.bin").is_file())
+        # A stale snapshot whose inputs do not match the request is invalidated.
+        self.assertFalse(snapshot_path(key, snapshots_root).exists())
         self.assertFalse((work / "windows-guest").exists())
 
     def test_build_snapshot_fails_when_builder_qemu_exits_abnormally(self):
@@ -1216,6 +1295,7 @@ class CapeWindowsTests(unittest.TestCase):
             patch("cape_windows.QMP", FakeQMP),
             patch("cape_windows.snapshot_inputs", return_value=inputs),
             patch("cape_windows.check_snapshot_space", return_value=True),
+            patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
         ):
             with self.assertRaisesRegex(SnapshotError, "exited abnormally"):
                 asyncio.run(build_snapshot(
@@ -1305,6 +1385,7 @@ class CapeWindowsTests(unittest.TestCase):
                 patch("cape_windows.QMP", FakeQMP),
                 patch("cape_windows.snapshot_inputs", return_value=inputs),
                 patch("cape_windows.check_snapshot_space", return_value=True),
+                patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True),
                 patch.object(cape_windows, "PROCESS_QUIT_TIMEOUT", 0.02),
                 patch.object(cape_windows, "PROCESS_STOP_TIMEOUT", 0.02),
             ):

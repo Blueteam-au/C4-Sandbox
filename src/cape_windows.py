@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 from cape_qmp import QMP, QMPError, incoming_uri
@@ -318,6 +319,8 @@ def prepare_job(name, sample, entry, verifier, *, work=Path("/work"), config=CON
             revision=REVISION if revision is None else revision, root=root,
         )
         if snapshot != snapshot_key(expected_inputs) or manifest["inputs"] != expected_inputs:
+            with suppress(SnapshotError):
+                invalidate_snapshot(snapshot, snapshots_root)
             raise SnapshotError("Snapshot does not match this Windows request.")
 
     job_dir = work / "windows-guest"
@@ -596,17 +599,25 @@ async def build_snapshot(entry, settings, *, config=CONFIG, profiles=PROFILES, r
                     _force_remove(staging)
 
 
+def _log_cold_boot(reason):
+    # Keep fallback diagnostics generic and local: no paths, secrets or license values.
+    print(f"cape_windows: Windows snapshot fallback ({reason}); using cold boot.", file=sys.stderr)
+
+
 async def ensure_snapshot(entry, settings, *, progress=None, config=CONFIG, profiles=PROFILES,
                           revision=REVISION, root=ROOT, work=Path("/work"),
                           snapshots_root=SNAPSHOT_ROOT, timeout=None):
     _profile, settings, image, _managed, _row = _managed_request(entry, settings, config, profiles)
     _validate_image(image)
     if not snapshot_supported(image):
+        _log_cold_boot("TPM snapshots disabled")
         return None
     snapshots_root = Path(snapshots_root)
     if not usable_snapshot_root(snapshots_root):
+        _log_cold_boot("snapshot store unavailable")
         return None
     if not check_snapshot_space(snapshots_root, _setting(settings, "memory_mib")):
+        _log_cold_boot("insufficient snapshot space")
         return None
     inputs = snapshot_inputs(entry, settings, config=config, revision=revision, root=root)
     key = snapshot_key(inputs)

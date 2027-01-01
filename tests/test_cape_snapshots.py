@@ -177,27 +177,38 @@ class HostAndToolTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             cpu = Path(directory) / "cpuinfo"
             release = Path(directory) / "osrelease"
+            kvm = Path(directory) / "kvm-version"
             cpu.write_text(
                 "processor\t: 0\nmodel name\t: Test CPU\nflags\t: fpu sse sse2\n\n"
                 "processor\t: 1\nmodel name\t: Test CPU\nflags\t: sse2 avx fpu\n",
                 encoding="utf-8",
             )
             release.write_text("6.8.0-test\n", encoding="utf-8")
-            first = host_fingerprint(cpu, release)
+            kvm.write_text("6.8.12\n", encoding="utf-8")
+            first = host_fingerprint(cpu, release, kvm)
             self.assertRegex(first, r"^[0-9a-f]{64}$")
 
             cpu.write_text(
                 "processor\t: 0\nmodel name\t: Test CPU\nflags\t: avx sse2 fpu sse fpu\n",
                 encoding="utf-8",
             )
-            self.assertEqual(host_fingerprint(cpu, release), first)
+            self.assertEqual(host_fingerprint(cpu, release, kvm), first)
 
             release.write_text("6.9.0-test\n", encoding="utf-8")
-            self.assertNotEqual(host_fingerprint(cpu, release), first)
+            self.assertNotEqual(host_fingerprint(cpu, release, kvm), first)
 
             release.write_text("6.8.0-test\n", encoding="utf-8")
+            kvm.write_text("6.8.13\n", encoding="utf-8")
+            self.assertNotEqual(host_fingerprint(cpu, release, kvm), first)
+
+            kvm.unlink()
+            missing_kvm = host_fingerprint(cpu, release, kvm)
+            self.assertRegex(missing_kvm, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(missing_kvm, first)
+            kvm.write_text("6.8.12\n", encoding="utf-8")
+
             cpu.write_text("model name\t: Other CPU\nflags\t: fpu avx sse2\n", encoding="utf-8")
-            self.assertNotEqual(host_fingerprint(cpu, release), first)
+            self.assertNotEqual(host_fingerprint(cpu, release, kvm), first)
 
     def test_tool_versions_and_ovmf_digests(self):
         calls = []
@@ -323,7 +334,7 @@ class SnapshotStorageTests(unittest.TestCase):
         self.assertEqual(MANIFEST, "manifest.json")
         self.assertEqual(STAGING_PREFIX, ".build-")
         self.assertEqual(SNAPSHOT_MARGIN_MIB, 8192)
-        self.assertIs(TPM_SNAPSHOTS_ENABLED, True)
+        self.assertIs(TPM_SNAPSHOTS_ENABLED, False)
         self.assertEqual(snapshot_path(self.key, self.root), self.root / self.key)
         with self.assertRaises(SnapshotError):
             snapshot_path("../escape", self.root)
@@ -665,6 +676,18 @@ class SnapshotStorageTests(unittest.TestCase):
         with patch("cape_snapshots.os.geteuid", return_value=os.geteuid() + 1):
             self.assertFalse(usable_snapshot_root(self.root))
 
+        # A read-only mount can pass os.access; the write probe must reject it.
+        with patch("cape_snapshots.os.open", side_effect=OSError("read-only filesystem")):
+            self.assertFalse(usable_snapshot_root(self.root))
+        self.assertEqual(list(self.root.glob(".probe-*")), [])
+        with patch(
+            "cape_snapshots.os.statvfs",
+            return_value=SimpleNamespace(f_flag=os.ST_RDONLY),
+        ):
+            self.assertFalse(usable_snapshot_root(self.root))
+        self.assertTrue(usable_snapshot_root(self.root))
+        self.assertEqual(list(self.root.glob(".probe-*")), [])
+
         threshold = (4096 + SNAPSHOT_MARGIN_MIB) * 1024**2
         with patch(
             "cape_snapshots.shutil.disk_usage",
@@ -680,10 +703,10 @@ class SnapshotStorageTests(unittest.TestCase):
 
         tpm_image = self.config["cape"]["managed"]["windows"]["images"]["client"]
         plain_image = self.config["cape"]["managed"]["windows"]["images"]["server"]
-        self.assertTrue(cape_snapshots.snapshot_supported(tpm_image))
+        self.assertFalse(cape_snapshots.snapshot_supported(tpm_image))
         self.assertTrue(cape_snapshots.snapshot_supported(plain_image))
-        with patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", False):
-            self.assertFalse(cape_snapshots.snapshot_supported(tpm_image))
+        with patch.object(cape_snapshots, "TPM_SNAPSHOTS_ENABLED", True):
+            self.assertTrue(cape_snapshots.snapshot_supported(tpm_image))
             self.assertTrue(cape_snapshots.snapshot_supported(plain_image))
 
     def test_snapshot_cli_lists_verifies_prunes_and_removes(self):

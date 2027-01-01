@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -21,7 +22,10 @@ SCHEMA = 1
 MANIFEST = "manifest.json"
 STAGING_PREFIX = ".build-"
 SNAPSHOT_MARGIN_MIB = 8192
-TPM_SNAPSHOTS_ENABLED = True
+# The TPM/Secure Boot restore path stays disabled until live Windows 11
+# validation proves deterministic cross-process TPM restore. Server 2025
+# snapshots remain enabled; flip this to True after that validation gate.
+TPM_SNAPSHOTS_ENABLED = False
 
 BLOCK = 1024 * 1024
 KEY_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -123,8 +127,9 @@ def _sync_directory(path, label):
 
 
 def host_fingerprint(proc_cpuinfo=Path("/proc/cpuinfo"),
-                     osrelease=Path("/proc/sys/kernel/osrelease")):
-    """Fingerprint the host CPU and kernel that constrain restored -cpu host state."""
+                     osrelease=Path("/proc/sys/kernel/osrelease"),
+                     kvm_version=Path("/sys/module/kvm/version")):
+    """Fingerprint the host CPU, kernel and KVM that constrain restored -cpu host state."""
     try:
         cpu_text = Path(proc_cpuinfo).read_text(encoding="utf-8", errors="replace")
     except OSError as error:
@@ -133,6 +138,12 @@ def host_fingerprint(proc_cpuinfo=Path("/proc/cpuinfo"),
         kernel_release = Path(osrelease).read_text(encoding="utf-8", errors="replace").strip()
     except OSError as error:
         raise SnapshotError("Host kernel release is unavailable.") from error
+    try:
+        kvm = Path(kvm_version).read_text(encoding="utf-8", errors="replace").strip()
+    except FileNotFoundError:
+        kvm = ""
+    except OSError as error:
+        raise SnapshotError("Host KVM version is unavailable.") from error
     model = ""
     flags = set()
     for line in cpu_text.splitlines():
@@ -149,6 +160,7 @@ def host_fingerprint(proc_cpuinfo=Path("/proc/cpuinfo"),
         "cpu_model": model,
         "cpu_flags": sorted(flags),
         "kernel_release": kernel_release,
+        "kvm_version": kvm,
     }
     return sha256(_canonical(payload).encode()).hexdigest()
 
@@ -575,7 +587,31 @@ def usable_snapshot_root(root=None):
         return False
     if stat.S_IMODE(info.st_mode) != 0o700:
         return False
-    return os.access(root, os.W_OK | os.X_OK)
+    if not os.access(root, os.W_OK | os.X_OK):
+        return False
+    try:
+        if os.statvfs(root).f_flag & getattr(os, "ST_RDONLY", 0):
+            return False
+    except OSError:
+        return False
+    probe = root / f".probe-{secrets.token_hex(8)}"
+    try:
+        fd = os.open(
+            probe,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except OSError:
+        return False
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    try:
+        os.unlink(probe)
+    except OSError:
+        return False
+    return True
 
 
 def check_snapshot_space(root, memory_mib):

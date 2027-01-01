@@ -82,3 +82,10 @@ the resulting qcow2 images and stage them read-only under
 `/var/lib/c4-sandbox/windows/` as described in `../README.md`. The preparation
 VM uses the same q35 machine, fixed MAC addresses, virtio devices, and, for
 Windows 11, OVMF Secure Boot and TPM 2.0 settings as analysis time.
+
+`build.py` bounds each image build with staged command timeouts: 90 minutes
+for the unattended install/preparation phase, 45 minutes for qcow2 conversion
+and 15 minutes for `qemu-img check`. Two sequential images therefore fit
+within a 6-hour (360-minute) CI job budget with room for setup and validation.
+A fresh setup runs both builds; routine reconfiguration reuses installed
+images when `windows/built.json` and the catalog basenames match.
