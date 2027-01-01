@@ -112,3 +112,46 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn("volumes", stack)
         for key in ("ports", "privileged", "network_mode"):
             self.assertNotIn(key, cape)
+
+    def test_cape_windows_compose_mounts_snapshot_directory(self):
+        stack = compose("compose.cape-windows.yml")
+        self.assertEqual(set(stack["services"]), {"cape"})
+        cape = stack["services"]["cape"]
+        self.assertIn("./cape-vms:/vms", cape["volumes"])
+        self.assertIn("./windows:/app/windows:ro", cape["volumes"])
+        self.assertIn("./cape-work:/work", cape["volumes"])
+        self.assertIn("${C4_ENVIRONMENTS_FILE:-./environments.json}:/app/environments.json:ro",
+                      cape["volumes"])
+        self.assertNotIn("./cape-vms:/vms:ro", cape["volumes"])
+        for file in ("compose.yml", "compose.linux.yml", "compose.web.yml", "compose.windows.yml",
+                     "compose.cape.yml", "compose.cape-managed.yml", "compose.cape-api.yml"):
+            services = compose(file).get("services", {})
+            for name, service in services.items():
+                self.assertNotIn("/vms", " ".join(str(entry) for entry in service.get("volumes", [])),
+                                 f"{file}:{name} must not mount the snapshot store")
+        managed = compose("compose.cape-managed.yml")["services"]
+        self.assertNotIn("/vms", " ".join(str(entry) for entry in managed["web"].get("volumes", [])))
+
+    def test_snapshot_lifecycle_docs_and_gitignore(self):
+        ignored = {line.strip() for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()}
+        self.assertIn("/cape-vms/", ignored)
+        cape = (ROOT / "docs" / "capev2.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        guest = (ROOT / "guest" / "windows" / "README.md").read_text(encoding="utf-8")
+        docs = "\n".join((cape, readme, guest))
+        for phrase in ("/vms", "cape-vms", "0700", "10001", "cold-boot", "preparing",
+                       "cape_snapshots.py", "prune", "teardown", "TPM_SNAPSHOTS_ENABLED",
+                       "windows-media", "guest/windows/build", "build.py", "manifest.json"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, docs)
+        for phrase in ("/vms", "cape-vms", "lazy", "preparing", "cold-boot", "cape_snapshots.py",
+                       "prune", "0700", "TPM_SNAPSHOTS_ENABLED", "teardown"):
+            with self.subTest(file="docs/capev2.md", phrase=phrase):
+                self.assertIn(phrase, cape)
+        for phrase in ("/vms", "cape-vms", "0700", "cape_snapshots.py", "cold-boot"):
+            with self.subTest(file="README.md", phrase=phrase):
+                self.assertIn(phrase, readme)
+        for phrase in ("/vms", "cape-vms", "TPM_SNAPSHOTS_ENABLED", "guest/windows/build",
+                       "windows-media", "sandbox-host rebuild"):
+            with self.subTest(file="guest/windows/README.md", phrase=phrase):
+                self.assertIn(phrase, guest)

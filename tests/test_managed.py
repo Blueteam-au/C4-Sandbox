@@ -330,6 +330,21 @@ class ManagedTests(TestCase):
         cleanup_staging.assert_called_once_with()
         verify.assert_called_once_with()
 
+    def test_snapshot_store_mount_matches_worker_snapshot_root(self):
+        root = Path(__file__).resolve().parents[1]
+        loader = type("Loader", (yaml.SafeLoader,), {})
+        loader.add_constructor("!override", lambda stream, node: stream.construct_sequence(node))
+        stack = yaml.load((root / "compose.cape-windows.yml").read_text(encoding="utf-8"),
+                          Loader=loader)
+        cape = stack["services"]["cape"]
+        self.assertEqual(str(cape_snapshots.SNAPSHOT_ROOT), "/vms")
+        self.assertIn(f"./cape-vms:{cape_snapshots.SNAPSHOT_ROOT}", cape["volumes"])
+        self.assertNotIn("volumes", stack["services"].get("web", {}))
+        docs = (root / "docs" / "capev2.md").read_text(encoding="utf-8")
+        for phrase in ("/vms/.build-", "orphan staging", "cleanup_staging"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, docs)
+
     def test_windows_worker_cleans_staging_and_preserves_snapshot_root(self):
         config = windows_managed_config()
         with TemporaryDirectory() as temp:

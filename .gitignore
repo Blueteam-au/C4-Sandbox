@@ -16,6 +16,7 @@ __pycache__/
 /environments.json
 /environments.*.local.json
 /cape-private/
+/cape-vms/
 /cape_host/bridge.json
 /proxy/
 /compose.override.yml

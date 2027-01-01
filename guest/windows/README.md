@@ -9,11 +9,13 @@ updates.
 
 ## Committed build assets
 
-The working automated build recipe is committed under `build/`:
+The working automated build recipe is committed under `guest/windows/build/`:
 
 - `build/inputs.json` describes the required offline input filenames, both
   image variants (`server-2025` with kind `server` and `client-11` with kind
   `client`), and the pinned CAPE revision `dadfb44166a7e0b5019dc5df0172a3a517996907`.
+- `build/build.py` is the unattended sandbox-host image build runner; the
+  Backbone setup runs it on the sandbox host for a fresh deployment.
 - `build/autounattend_server.xml` and `build/autounattend_win11.xml` are the
   unattended installation answer files for Windows Server 2025 and Windows 11.
 - `build/C4PREP/` is the guest payload installed during preparation (the
@@ -199,3 +201,38 @@ when tearing down. To
 disable Windows analysis, drain CAPE jobs, remove the Windows environments and
 `cape.managed.windows` block from the catalog, reconfigure the stack, and
 delete the staged images and `.verified.json` if they are no longer needed.
+
+## Snapshot cache
+
+Managed Windows jobs lazily build an immutable VM-state snapshot on the first
+run for a key and restore it on later runs instead of cold-booting. Compose
+mounts the host `cape-vms` directory at `/vms` for the `cape` worker only
+(Backbone uses `/var/lib/c4-sandbox/cape-vms`). The host directory must be
+owned by UID/GID 10001 with mode `0700`; committed snapshots are read-only
+`0500` directories with `0400` files containing `disk.qcow2`, `state.bin`,
+`ovmf_vars.fd` when UEFI, `tpm/` when TPM is enabled and `manifest.json`.
+Snapshot state contains guest disk/RAM data and applied public licensing
+configuration, so keep it private; the guest never sees `/vms`, and base
+images remain root-owned read-only under `/var/lib/c4-sandbox/windows/`.
+
+Before the task is submitted the job reports `preparing` and the broker extends
+its deadline for the one-time build; the build is bounded by the profile
+`boot_timeout`. Snapshots are keyed by catalog revision, image entry, host
+CPU/kernel, QEMU/OVMF/swtpm versions, seed digest and hardware/network
+settings, so rebuilding or restaging an image invalidates old snapshots. If
+`/vms` is missing, not a worker-owned `0700` directory, unwritable or below
+`memory_mib + 8 GiB` free space, the job uses the cold-boot fallback for that
+run. Build errors fail before submission; restore errors invalidate that key
+and let the next run rebuild.
+
+`TPM_SNAPSHOTS_ENABLED = True` in `src/cape_snapshots.py` enables snapshots for
+Windows 11 TPM images; if cross-process TPM restore is not deterministic, set
+it to `False` so Windows 11 uses cold boot while Server 2025 snapshots
+continue. Worker startup removes orphan `/vms/.build-*` staging directories
+and keeps committed keys. Use `src/cape_snapshots.py list`, `verify --hashes`,
+`remove <key>` and `prune` for maintenance. On teardown remove
+`/var/lib/c4-sandbox/cape-vms` contents (or standalone `cape-vms/`) while
+stopped; otherwise snapshots persist and consume disk. Budget for both images,
+`/work` overlays and snapshot growth, and rebuild images with the committed
+recipe and sandbox-host rebuild flow in `build/README.md` from the offline
+media bundle at `/var/lib/c4-sandbox/windows-media/` when staging a fresh host.
