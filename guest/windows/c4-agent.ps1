@@ -184,7 +184,8 @@ function Set-C4Network([hashtable]$Seed) {
             throw 'C4 network adapter not found.'
         }
         $index = [int]$adapter.InterfaceIndex
-        Enable-NetAdapter -InterfaceIndex $index -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+        Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceIndex -eq $index } |
+            Enable-NetAdapter -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
         Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop | Out-Null
         Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue

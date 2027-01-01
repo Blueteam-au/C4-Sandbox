@@ -140,8 +140,11 @@ async def cape_process(stage, *arguments):
 
 def save_diagnostics(task):
     """Temporary live-test diagnostics copied outside /work before cleanup."""
-    root = Path("/tmp/c4-diag")
-    root.mkdir(parents=True, exist_ok=True)
+    root = Path("/diagnostics")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
     files = [WORK / name for name in ("analysis.log", "submission.log", "guest verification.log", "reporting.log")]
     if isinstance(task, int):
         taskdir = WORK / "storage" / "analyses" / str(task)
