@@ -59,7 +59,6 @@ class CapeQmpTests(unittest.TestCase):
                 commands,
                 [
                     ("qmp_capabilities", None),
-                    ("stop", None),
                     ("migrate", {"uri": incoming_uri(state_file)}),
                     ("query-migrate", None),
                     ("query-migrate", None),

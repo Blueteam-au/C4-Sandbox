@@ -18,7 +18,7 @@ from environments import CONFIG, REVISION
 
 
 SNAPSHOT_ROOT = Path("/vms")
-SCHEMA = 1
+SCHEMA = 2
 MANIFEST = "manifest.json"
 STAGING_PREFIX = ".build-"
 SNAPSHOT_MARGIN_MIB = 8192

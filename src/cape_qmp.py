@@ -125,7 +125,8 @@ class QMP:
     async def save_state(self, state_file):
         uri = incoming_uri(state_file)
         await self.execute("qmp_capabilities")
-        await self.execute("stop")
+        # Save while running: a stopped source restores paused on the target,
+        # which leaves the guest frozen and unreachable by the CAPE agent.
         await self.execute("migrate", {"uri": uri})
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.migration_timeout
