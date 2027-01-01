@@ -111,7 +111,7 @@ while ((Get-Date) -lt $end) {
         throw 'autologon verification failed'
     }
     Log 'task'
-    & schtasks.exe /Delete /TN C4Agent /F 2>$null | Out-Null
+    try { & schtasks.exe /Delete /TN C4Agent /F *> $null } catch { }
     $cmd = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\cape\c4-agent.ps1'
     & schtasks.exe /Create /TN C4Agent /TR $cmd /SC ONSTART /RU "$env:COMPUTERNAME\C4Analyst" /RP 'C4Sandbox2026' /RL HIGHEST /F *>> $log
     Log ("task exit " + $LASTEXITCODE)
